@@ -1,0 +1,219 @@
+name: Crear APK
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+
+      - name: Crear proyecto
+        run: |
+          P=app/src/main
+          mkdir -p $P/java/com/mambo/app $P/res/drawable
+          curl -fsSL https://mamboweb.iamduvalin-43c.workers.dev/img/logo.jpg -o $P/res/drawable/logo.jpg
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.mambo.app'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.mambo.app'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > $P/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+            <application android:label="Mambo" android:icon="@drawable/logo" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
+                        android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".Burbuja" android:exported="false" android:foregroundServiceType="specialUse">
+                <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="burbuja flotante"/>
+              </service>
+            </application>
+          </manifest>
+          EOF
+
+          cat > $P/java/com/mambo/app/MainActivity.java <<'EOF'
+          package com.mambo.app;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.Gravity;
+          import android.webkit.*;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+              static final String URL = "https://mamboweb.iamduvalin-43c.workers.dev";
+              WebView web;
+              ValueCallback<Uri[]> archivos;
+
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                          Uri u = r.getUrl();
+                          if (URL.endsWith("//" + u.getHost())) return false;
+                          try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception e) {}
+                          return true;
+                      }
+                  });
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                          if (archivos != null) archivos.onReceiveValue(null);
+                          archivos = cb;
+                          try { startActivityForResult(p.createIntent(), 1); }
+                          catch (Exception e) { archivos = null; return false; }
+                          return true;
+                      }
+                  });
+                  Button boton = new Button(this);
+                  boton.setText("Burbuja");
+                  boton.setOnClickListener(v -> burbuja());
+                  LinearLayout raiz = new LinearLayout(this);
+                  raiz.setOrientation(LinearLayout.VERTICAL);
+                  raiz.setFitsSystemWindows(true);
+                  raiz.addView(boton, new LinearLayout.LayoutParams(-2, -2) {{ gravity = Gravity.END; }});
+                  raiz.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+                  setContentView(raiz);
+                  web.loadUrl(URL);
+              }
+
+              void burbuja() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      Toast.makeText(this, "Activa el permiso y vuelve a tocar Burbuja", Toast.LENGTH_LONG).show();
+                      startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                      return;
+                  }
+                  startForegroundService(new Intent(this, Burbuja.class));
+                  moveTaskToBack(true);
+              }
+
+              @Override protected void onActivityResult(int code, int res, Intent data) {
+                  if (code == 1 && archivos != null) {
+                      archivos.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, data));
+                      archivos = null;
+                  }
+              }
+
+              @Override public void onBackPressed() {
+                  if (web.canGoBack()) web.goBack(); else super.onBackPressed();
+              }
+          }
+          EOF
+
+          cat > $P/java/com/mambo/app/Burbuja.java <<'EOF'
+          package com.mambo.app;
+          import android.app.*;
+          import android.content.Intent;
+          import android.graphics.*;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.IBinder;
+          import android.view.*;
+          import android.widget.ImageView;
+
+          public class Burbuja extends Service {
+              WindowManager wm;
+              ImageView vista;
+
+              @Override public IBinder onBind(Intent i) { return null; }
+
+              @Override public void onCreate() {
+                  super.onCreate();
+                  NotificationManager nm = getSystemService(NotificationManager.class);
+                  nm.createNotificationChannel(new NotificationChannel("b", "Burbuja", NotificationManager.IMPORTANCE_LOW));
+                  startForeground(1, new Notification.Builder(this, "b")
+                      .setSmallIcon(R.drawable.logo).setContentTitle("Burbuja de Mambo activa").build());
+
+                  float d = getResources().getDisplayMetrics().density;
+                  int lado = (int) (68 * d);
+                  int borde = (int) (3 * d);
+                  GradientDrawable circulo = new GradientDrawable();
+                  circulo.setShape(GradientDrawable.OVAL);
+                  circulo.setColor(Color.parseColor("#FF8FB8")); // color del borde
+
+                  vista = new ImageView(this);
+                  vista.setImageResource(R.drawable.logo);
+                  vista.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                  vista.setBackground(circulo);
+                  vista.setPadding(borde, borde, borde, borde);
+                  vista.setOutlineProvider(new ViewOutlineProvider() {
+                      @Override public void getOutline(View v, Outline o) { o.setOval(0, 0, v.getWidth(), v.getHeight()); }
+                  });
+                  vista.setClipToOutline(true);
+
+                  wm = getSystemService(WindowManager.class);
+                  WindowManager.LayoutParams p = new WindowManager.LayoutParams(lado, lado,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+                  p.gravity = Gravity.TOP | Gravity.LEFT;
+                  p.y = (int) (200 * d);
+
+                  vista.setOnTouchListener(new View.OnTouchListener() {
+                      float x0, y0; int px, py; long t0; boolean movio;
+                      @Override public boolean onTouch(View v, MotionEvent e) {
+                          if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                              x0 = e.getRawX(); y0 = e.getRawY(); px = p.x; py = p.y; t0 = e.getEventTime(); movio = false;
+                          } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                              int dx = (int) (e.getRawX() - x0), dy = (int) (e.getRawY() - y0);
+                              if (Math.abs(dx) > 12 || Math.abs(dy) > 12) movio = true;
+                              p.x = px + dx; p.y = py + dy; wm.updateViewLayout(v, p);
+                          } else if (e.getAction() == MotionEvent.ACTION_UP && !movio) {
+                              // Toque largo: cerrar. Toque corto: abrir la app.
+                              if (e.getEventTime() - t0 > 600) stopSelf();
+                              else startActivity(new Intent(Burbuja.this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                          }
+                          return true;
+                      }
+                  });
+                  wm.addView(vista, p);
+              }
+
+              @Override public void onDestroy() {
+                  if (vista != null) wm.removeView(vista);
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+      - name: Compilar
+        run: gradle :app:assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mambo-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
