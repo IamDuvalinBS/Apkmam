@@ -41,7 +41,7 @@ jobs:
               namespace 'com.mambo.app'
               compileSdk 34
               defaultConfig {
-                  applicationId 'com.mambo.app'
+                  applicationId 'com.mambo.app2'
                   minSdk 26
                   targetSdk 34
                   versionCode 1
