@@ -41,7 +41,7 @@ jobs:
               namespace 'com.mambo.app'
               compileSdk 34
               defaultConfig {
-                  applicationId 'com.mambo.app2'
+                  applicationId 'com.mambo.app'
                   minSdk 26
                   targetSdk 34
                   versionCode 1
@@ -144,22 +144,30 @@ jobs:
                   web.loadUrl(URL);
               }
 
-              void entrarConGoogle() {
+                         void entrarConGoogle() {
+              try {
                   GetSignInWithGoogleOption opcion = new GetSignInWithGoogleOption.Builder(getString(R.string.cliente)).build();
                   GetCredentialRequest pedido = new GetCredentialRequest.Builder().addCredentialOption(opcion).build();
                   CredentialManager.create(this).getCredentialAsync(this, pedido, null, getMainExecutor(),
                       new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
                           @Override public void onResult(GetCredentialResponse r) {
-                              String token = GoogleIdTokenCredential.createFrom(r.getCredential().getData()).getIdToken();
-                              web.evaluateJavascript("firebase.auth().signInWithCredential(firebase.auth.GoogleAuthProvider.credential("
-                                  + org.json.JSONObject.quote(token) + ")).catch(e => alert(e.message))", null);
+                              try {
+                                  String token = GoogleIdTokenCredential.createFrom(r.getCredential().getData()).getIdToken();
+                                  web.evaluateJavascript("firebase.auth().signInWithCredential(firebase.auth.GoogleAuthProvider.credential("
+                                      + org.json.JSONObject.quote(token) + ")).catch(e => alert(e.message))", null);
+                              } catch (Throwable t) {
+                                  Toast.makeText(MainActivity.this, "Token: " + t, Toast.LENGTH_LONG).show();
+                              }
                           }
                           @Override public void onError(GetCredentialException e) {
                               Toast.makeText(MainActivity.this, "Google: " + e.getMessage(), Toast.LENGTH_LONG).show();
                           }
                       });
+              } catch (Throwable t) {
+                  Toast.makeText(this, "Error: " + t, Toast.LENGTH_LONG).show();
               }
-
+          }
+          
               void burbuja() {
                   if (!Settings.canDrawOverlays(this)) {
                       Toast.makeText(this, "Activa el permiso y vuelve a tocar Burbuja", Toast.LENGTH_LONG).show();
