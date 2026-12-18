@@ -69,11 +69,12 @@ jobs:
           EOF
 
           cat > $P/AndroidManifest.xml <<'EOF'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
             <uses-permission android:name="android.permission.INTERNET"/>
             <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+            <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions"/>
             <application android:label="Mambo" android:icon="@drawable/logo" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
                         android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">
@@ -83,7 +84,7 @@ jobs:
                 </intent-filter>
               </activity>
               <service android:name=".Burbuja" android:exported="false" android:foregroundServiceType="specialUse">
-                <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="burbuja flotante"/>
+                <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="burbuja de racha sobre WhatsApp"/>
               </service>
             </application>
           </manifest>
@@ -97,7 +98,6 @@ jobs:
           import android.net.Uri;
           import android.os.Bundle;
           import android.provider.Settings;
-          import android.view.Gravity;
           import android.webkit.*;
           import android.widget.*;
           import androidx.credentials.*;
@@ -108,6 +108,7 @@ jobs:
               static final String URL = "https://mamboweb.iamduvalin-43c.workers.dev";
               WebView web;
               ValueCallback<Uri[]> archivos;
+              int paso = 0; // 1 = esperando permiso de superponer, 2 = esperando acceso de uso
 
               @Override protected void onCreate(Bundle b) {
                   super.onCreate(b);
@@ -144,19 +145,67 @@ jobs:
                           return true;
                       }
                   });
+                  // Lo que la pagina puede pedirle a la app. La pagina decide cuando mostrar la burbuja y con que racha.
                   web.addJavascriptInterface(new Object() {
                       @JavascriptInterface public void google() { runOnUiThread(() -> entrarConGoogle()); }
+                      @JavascriptInterface public void burbuja(boolean on) { runOnUiThread(() -> { if (on) avanzar(); else apagar(); }); }
+                      @JavascriptInterface public boolean burbujaActiva() {
+                          return getSharedPreferences("burbuja", 0).getBoolean("on", false)
+                              && Settings.canDrawOverlays(MainActivity.this) && Burbuja.tieneUso(MainActivity.this);
+                      }
+                      @JavascriptInterface public void racha(int dias, String nombre, String etapa, boolean hoy, String estado, boolean hay) {
+                          getSharedPreferences("burbuja", 0).edit().putInt("dias", dias).putString("nombre", nombre)
+                              .putString("etapa", etapa).putBoolean("hoy", hoy).putString("estado", estado).putBoolean("hay", hay).apply();
+                      }
                   }, "MamboApp");
-                  Button boton = new Button(this);
-                  boton.setText("Burbuja");
-                  boton.setOnClickListener(v -> burbuja());
-                  LinearLayout raiz = new LinearLayout(this);
-                  raiz.setOrientation(LinearLayout.VERTICAL);
+                  // Sin boton arriba: la pagina ocupa toda la pantalla.
+                  FrameLayout raiz = new FrameLayout(this);
                   raiz.setFitsSystemWindows(true);
-                  raiz.addView(boton, new LinearLayout.LayoutParams(-2, -2) {{ gravity = Gravity.END; }});
-                  raiz.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+                  raiz.addView(web, new FrameLayout.LayoutParams(-1, -1));
                   setContentView(raiz);
                   web.loadUrl(URL);
+                  if (getSharedPreferences("burbuja", 0).getBoolean("on", false)
+                      && Settings.canDrawOverlays(this) && Burbuja.tieneUso(this)) {
+                      startForegroundService(new Intent(this, Burbuja.class));
+                  }
+              }
+
+              // Pide los permisos que falten (uno por uno) y al final enciende la burbuja.
+              void avanzar() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      paso = 1;
+                      Toast.makeText(this, "Activa 'Mostrar sobre otras apps' para Mambo y regresa", Toast.LENGTH_LONG).show();
+                      startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                      return;
+                  }
+                  if (!Burbuja.tieneUso(this)) {
+                      paso = 2;
+                      Toast.makeText(this, "Activa el acceso de uso para Mambo (asi sabe cuando abres WhatsApp) y regresa", Toast.LENGTH_LONG).show();
+                      try { startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:" + getPackageName()))); }
+                      catch (Exception e) { startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)); }
+                      return;
+                  }
+                  paso = 0;
+                  getSharedPreferences("burbuja", 0).edit().putBoolean("on", true).apply();
+                  startForegroundService(new Intent(this, Burbuja.class));
+                  refrescar();
+              }
+
+              void apagar() {
+                  paso = 0;
+                  getSharedPreferences("burbuja", 0).edit().putBoolean("on", false).apply();
+                  stopService(new Intent(this, Burbuja.class));
+                  refrescar();
+              }
+
+              void refrescar() { web.evaluateJavascript("typeof render==='function'&&render()", null); }
+
+              @Override protected void onResume() {
+                  super.onResume();
+                  if (paso == 1 && Settings.canDrawOverlays(this)) avanzar();
+                  else if (paso == 2 && Burbuja.tieneUso(this)) avanzar();
+                  else paso = 0;
+                  if (web != null) refrescar(); // por si la burbuja se cerro con pulsacion larga
               }
 
               void entrarConGoogle() {
@@ -183,16 +232,6 @@ jobs:
                   }
               }
 
-              void burbuja() {
-                  if (!Settings.canDrawOverlays(this)) {
-                      Toast.makeText(this, "Activa el permiso y vuelve a tocar Burbuja", Toast.LENGTH_LONG).show();
-                      startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
-                      return;
-                  }
-                  startForegroundService(new Intent(this, Burbuja.class));
-                  moveTaskToBack(true);
-              }
-
               @Override protected void onActivityResult(int code, int res, Intent data) {
                   if (code == 1 && archivos != null) {
                       archivos.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, data));
@@ -208,46 +247,74 @@ jobs:
 
           cat > $P/java/com/mambo/app/Burbuja.java <<'EOF'
           package com.mambo.app;
-          import android.app.*;
+          import android.app.AppOpsManager;
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.Service;
+          import android.app.usage.UsageEvents;
+          import android.app.usage.UsageStatsManager;
+          import android.content.Context;
           import android.content.Intent;
-          import android.graphics.*;
+          import android.content.SharedPreferences;
+          import android.graphics.Color;
+          import android.graphics.PixelFormat;
           import android.graphics.drawable.GradientDrawable;
+          import android.os.Handler;
           import android.os.IBinder;
-          import android.view.*;
-          import android.widget.ImageView;
+          import android.os.Looper;
+          import android.provider.Settings;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.widget.TextView;
 
+          // Burbuja flotante con la racha de MamboProyec. Solo se ve mientras WhatsApp o WhatsApp Business esta al frente.
           public class Burbuja extends Service {
               WindowManager wm;
-              ImageView vista;
+              TextView vista;
+              GradientDrawable circulo;
+              final Handler h = new Handler(Looper.getMainLooper());
+              String actual = null;       // app que esta al frente
+              long ultima = 0;            // hasta donde ya leimos eventos de uso
+              boolean visible = false;
+              String pintado = "";
+              float d;
 
               @Override public IBinder onBind(Intent i) { return null; }
+
+              static boolean tieneUso(Context c) {
+                  AppOpsManager ao = (AppOpsManager) c.getSystemService(Context.APP_OPS_SERVICE);
+                  return ao.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), c.getPackageName()) == AppOpsManager.MODE_ALLOWED;
+              }
+
+              @Override public int onStartCommand(Intent i, int f, int id) { return START_STICKY; }
 
               @Override public void onCreate() {
                   super.onCreate();
                   NotificationManager nm = getSystemService(NotificationManager.class);
                   nm.createNotificationChannel(new NotificationChannel("b", "Burbuja", NotificationManager.IMPORTANCE_LOW));
                   startForeground(1, new Notification.Builder(this, "b")
-                      .setSmallIcon(R.drawable.logo).setContentTitle("Burbuja de Mambo activa").build());
+                      .setSmallIcon(R.drawable.logo).setContentTitle("Burbuja de racha activa").build());
 
-                  float d = getResources().getDisplayMetrics().density;
-                  int lado = (int) (68 * d);
-                  int borde = (int) (3 * d);
-                  GradientDrawable circulo = new GradientDrawable();
+                  d = getResources().getDisplayMetrics().density;
+                  int lado = (int) (64 * d);
+                  circulo = new GradientDrawable();
                   circulo.setShape(GradientDrawable.OVAL);
-                  circulo.setColor(Color.parseColor("#FF8FB8")); // color del borde
+                  circulo.setColor(Color.parseColor("#1B1530"));
+                  circulo.setStroke((int) (3 * d), Color.parseColor("#FF8FB8"));
 
-                  vista = new ImageView(this);
-                  vista.setImageResource(R.drawable.logo);
-                  vista.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                  vista = new TextView(this);
+                  vista.setGravity(Gravity.CENTER);
+                  vista.setTextColor(Color.WHITE);
+                  vista.setTextSize(15);
+                  vista.setTypeface(null, android.graphics.Typeface.BOLD);
                   vista.setBackground(circulo);
-                  vista.setPadding(borde, borde, borde, borde);
-                  vista.setOutlineProvider(new ViewOutlineProvider() {
-                      @Override public void getOutline(View v, Outline o) { o.setOval(0, 0, v.getWidth(), v.getHeight()); }
-                  });
-                  vista.setClipToOutline(true);
+                  vista.setVisibility(View.GONE);
 
                   wm = getSystemService(WindowManager.class);
-                  WindowManager.LayoutParams p = new WindowManager.LayoutParams(lado, lado,
+                  final WindowManager.LayoutParams p = new WindowManager.LayoutParams(lado, lado,
                       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
                   p.gravity = Gravity.TOP | Gravity.LEFT;
@@ -263,17 +330,66 @@ jobs:
                               if (Math.abs(dx) > 12 || Math.abs(dy) > 12) movio = true;
                               p.x = px + dx; p.y = py + dy; wm.updateViewLayout(v, p);
                           } else if (e.getAction() == MotionEvent.ACTION_UP && !movio) {
-                              // Toque largo: cerrar. Toque corto: abrir la app.
-                              if (e.getEventTime() - t0 > 600) stopSelf();
-                              else startActivity(new Intent(Burbuja.this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                              // Toque largo: quitar la burbuja. Toque corto: abrir Mambo.
+                              if (e.getEventTime() - t0 > 600) {
+                                  getSharedPreferences("burbuja", 0).edit().putBoolean("on", false).apply();
+                                  stopSelf();
+                              } else startActivity(new Intent(Burbuja.this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                           }
                           return true;
                       }
                   });
                   wm.addView(vista, p);
+                  h.post(tick);
+              }
+
+              final Runnable tick = new Runnable() {
+                  @Override public void run() {
+                      if (!tieneUso(Burbuja.this) || !Settings.canDrawOverlays(Burbuja.this)) {
+                          getSharedPreferences("burbuja", 0).edit().putBoolean("on", false).apply();
+                          stopSelf();
+                          return;
+                      }
+                      try { leerPrimerPlano(); } catch (Throwable t) {}
+                      boolean wa = "com.whatsapp".equals(actual) || "com.whatsapp.w4b".equals(actual);
+                      SharedPreferences sp = getSharedPreferences("burbuja", 0);
+                      boolean mostrar = wa && sp.getBoolean("hay", false);
+                      if (mostrar) pintar(sp);
+                      if (mostrar != visible) { visible = mostrar; vista.setVisibility(mostrar ? View.VISIBLE : View.GONE); }
+                      h.postDelayed(this, 1000);
+                  }
+              };
+
+              // Mira que app paso al frente desde la ultima revision (1 = actividad al frente, 16/17 = pantalla apagada o bloqueada).
+              void leerPrimerPlano() {
+                  UsageStatsManager um = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
+                  long ahora = System.currentTimeMillis();
+                  UsageEvents ev = um.queryEvents(ultima == 0 ? ahora - 2 * 3600000L : ultima, ahora);
+                  UsageEvents.Event e = new UsageEvents.Event();
+                  while (ev.hasNextEvent()) {
+                      ev.getNextEvent(e);
+                      int t = e.getEventType();
+                      if (t == 1) actual = e.getPackageName();
+                      else if (t == 16 || t == 17) actual = null;
+                  }
+                  ultima = ahora - 1500;
+              }
+
+              void pintar(SharedPreferences sp) {
+                  int dias = sp.getInt("dias", 0);
+                  String estado = sp.getString("estado", "viva");
+                  boolean hoy = sp.getBoolean("hoy", false);
+                  String clave = dias + "|" + estado + "|" + hoy;
+                  if (clave.equals(pintado)) return;
+                  pintado = clave;
+                  boolean muerta = "muerta".equals(estado), revive = "revivible".equals(estado);
+                  String emoji = muerta ? "\uD83D\uDCA4" : revive ? "\uD83E\uDE79" : "\uD83D\uDD25";
+                  vista.setText(emoji + "\n" + dias);
+                  circulo.setStroke((int) (3 * d), Color.parseColor(muerta ? "#9AA0A6" : revive ? "#FFC857" : hoy ? "#3DDC97" : "#FF8FB8"));
               }
 
               @Override public void onDestroy() {
+                  h.removeCallbacks(tick);
                   if (vista != null) wm.removeView(vista);
                   super.onDestroy();
               }
