@@ -75,6 +75,7 @@ jobs:
           cat > $P/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
             <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
             <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
@@ -169,6 +170,7 @@ jobs:
                   setContentView(raiz);
                   web.loadUrl(URL);
                   buscarActualizacion();
+                  if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 2);
                   if (getSharedPreferences("burbuja", 0).getBoolean("on", false)
                       && Settings.canDrawOverlays(this) && Burbuja.tieneUso(this)) {
                       startForegroundService(new Intent(this, Burbuja.class));
@@ -303,6 +305,8 @@ jobs:
               WindowManager wm;
               WindowManager.LayoutParams p;
               WebView web;                 // solo existe mientras se usa WhatsApp
+              android.widget.FrameLayout caja;     // la ventana flotante
+              android.widget.TextView respaldo;    // circulo nativo, se ve mientras la pagina no se dibuje
               final Handler h = new Handler(Looper.getMainLooper());
               String actual = null;        // app que esta al frente
               long ultima = 0;             // hasta donde ya leimos eventos de uso
@@ -366,19 +370,39 @@ jobs:
                       }
                   });
                   web.addJavascriptInterface(new Object() {
-                      @JavascriptInterface public void listo(boolean si) { h.post(() -> { hay = si; pagina = "lista"; ver(true); }); }
+                      @JavascriptInterface public void listo(boolean si) { h.post(() -> {
+                              hay = si; pagina = "lista"; ver(true);
+                              // el respaldo se quita solo cuando la pagina de verdad ya se puede dibujar
+                              if (web != null) web.postVisualStateCallback(1, new WebView.VisualStateCallback() {
+                                  @Override public void onComplete(long id) { if (respaldo != null) respaldo.setVisibility(android.view.View.GONE); }
+                              });
+                          }); }
                       @JavascriptInterface public void medida(int ancho, int alto) {
                           h.post(() -> {
                               p.width = (int) (Math.max(40, Math.min(160, ancho)) * d);
                               p.height = (int) (Math.max(40, Math.min(160, alto)) * d);
-                              if (web != null) wm.updateViewLayout(web, p);
+                              if (web != null) wm.updateViewLayout(caja, p);
                           });
                       }
                   }, "MamboBurbuja");
                   web.setOnTouchListener((v, e) -> tocar(e));
                   hay = false;
-                  oculta(true);
-                  wm.addView(web, p);
+                  caja = new android.widget.FrameLayout(this);
+                  respaldo = new android.widget.TextView(this);
+                  android.content.SharedPreferences sp = getSharedPreferences("burbuja", 0);
+                  respaldo.setText("\uD83D\uDD25\n" + sp.getInt("dias", 0));
+                  respaldo.setGravity(Gravity.CENTER);
+                  respaldo.setTextColor(0xFFFFFFFF);
+                  android.graphics.drawable.GradientDrawable circulo = new android.graphics.drawable.GradientDrawable();
+                  circulo.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+                  circulo.setColor(0xFF1B1530);
+                  circulo.setStroke((int) (3 * d), 0xFFFF8FB8);
+                  respaldo.setBackground(circulo);
+                  respaldo.setOnTouchListener((v, e) -> tocar(e));
+                  caja.addView(respaldo, new android.widget.FrameLayout.LayoutParams((int) (56 * d), (int) (56 * d), Gravity.CENTER));
+                  caja.addView(web, new android.widget.FrameLayout.LayoutParams(-1, -1));
+                  oculta(false);
+                  wm.addView(caja, p);
                   pagina = "cargando";
                   web.loadUrl(MainActivity.URL + "/burbuja.html");
               }
@@ -393,12 +417,12 @@ jobs:
               void ver(boolean enWa) {
                   if (web == null) return;
                   oculta(!(enWa && salio == 0)); // visible en WhatsApp aunque la pagina aun no responda
-                  wm.updateViewLayout(web, p);
+                  wm.updateViewLayout(caja, p);
               }
 
               void quitar() {
                   if (web == null) return;
-                  wm.removeView(web);
+                  wm.removeView(caja);
                   web.destroy();
                   web = null;
               }
@@ -412,7 +436,7 @@ jobs:
                       int dx = (int) (e.getRawX() - x0), dy = (int) (e.getRawY() - y0);
                       if (Math.abs(dx) > 12 || Math.abs(dy) > 12) movio = true;
                       p.x = px + dx; p.y = py + dy;
-                      if (web != null) wm.updateViewLayout(web, p);
+                      if (web != null) wm.updateViewLayout(caja, p);
                   } else if (e.getAction() == MotionEvent.ACTION_UP && !movio) {
                       // Toque largo: quitar la burbuja. Toque corto: abrir Mambo.
                       if (e.getEventTime() - t0 > 600) {
