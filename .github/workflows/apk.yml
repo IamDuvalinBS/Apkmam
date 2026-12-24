@@ -732,7 +732,9 @@ jobs:
                   decir(f.get(frase++ % f.size()));
               }
 
-              void decir(String t) {
+              void decir(String t) { decir(t, 4500); }
+
+              void decir(String t, int dura) {
                   callar();
                   globo = texto(t, 13, 0xFF1B1530, true);
                   globo.setBackground(forma(0xFFFFFFFF, 14));
@@ -749,11 +751,11 @@ jobs:
                   lp.alpha = 0.8f;
                   wm.addView(globo, lp);
                   final TextView este = globo;
-                  h.postDelayed(() -> { if (globo == este) callar(); }, 4500);
+                  h.postDelayed(() -> { if (globo == este) callar(); }, dura);
               }
 
               void preguntar(String texto) {
-                  decir("\uD83D\uDC40 ¿Opino sobre este estado?\n(se envía a la IA)  \u2705 SÍ");
+                  decir("\uD83D\uDC40 ¿Opino sobre este estado?\n(se envía a la IA)  \u2705 SÍ", 15000);
                   WindowManager.LayoutParams lp = (WindowManager.LayoutParams) globo.getLayoutParams();
                   lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
                   lp.alpha = 1f;
@@ -855,7 +857,7 @@ jobs:
                       }
                       if (mostrar && ahora >= salto) { salto = ahora + 8000; saltar(mascota); }
                     if (mostrar && panel == null && ahora >= gracia) { gracia = ahora + 12000; truco(); }
-                    if (mostrar && panel == null && ahora >= habla) { habla = ahora + 45000; comentar(ahora); }
+                    if (mostrar && panel == null && ahora >= habla) { habla = ahora + 45000; if (Lee.yo == null || !Lee.yo.enEstado) comentar(ahora); }
                       // al salir se confirma a los 0.1 s; escondida revisa cada 0.5 s
                       if (encendida) h.postDelayed(this, wa ? 200 : visible ? 100 : 500);
                   }
@@ -1042,12 +1044,12 @@ jobs:
                   revisado = ahora;
                   todo = ""; escrito = null; ultimo = "";
                   recorrer(raiz, 0);
-                  boolean estado = escrito != null && todo.contains("estado")
-                      && (todo.contains("comentario") || todo.contains("leyenda"));
+                  // editor de estado: hay donde escribir, dice "estado" y no es un chat abierto
+                  boolean estado = escrito != null && ultimo.isEmpty() && todo.contains("estado") && !todo.contains("buscar");
                   if (enEstado && !estado) Burbuja.yo.callar();
                   enEstado = estado;
                   if (estado) {
-                      if (ahora - pregunta > 60000) { pregunta = ahora; Burbuja.yo.preguntar(escrito); }
+                      if (ahora - pregunta > 15000) { pregunta = ahora; Burbuja.yo.preguntar(escrito); }
                       return;
                   }
                   if (ultimo.equals(mensaje)) return;
