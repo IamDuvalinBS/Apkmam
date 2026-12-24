@@ -307,6 +307,18 @@ jobs:
               long salio = 0;              // cuando se dejo WhatsApp
               boolean hay = false;         // la pagina ya tiene una rachita que mostrar
               float d;
+              boolean vioWa = false;       // para el diagnostico de la notificacion
+              String pagina = "sin abrir", informe = "";
+
+              // La notificacion dice en que paso va, para saber donde falla
+              void informar() {
+                  String t = "v" + getResources().getInteger(R.integer.version) + " · WhatsApp detectado: " + (vioWa ? "sí" : "no") + " · página: " + pagina;
+                  if (t.equals(informe)) return;
+                  informe = t;
+                  getSystemService(NotificationManager.class).notify(1, new Notification.Builder(this, "b")
+                      .setSmallIcon(R.drawable.logo).setContentTitle("Burbuja de racha activa").setContentText(t)
+                      .setStyle(new Notification.BigTextStyle().bigText(t)).setOnlyAlertOnce(true).build());
+              }
 
               @Override public IBinder onBind(Intent i) { return null; }
 
@@ -342,11 +354,17 @@ jobs:
                   web.setWebViewClient(new WebViewClient() {
                       @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return true; }
                       @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
-                          if (r.isForMainFrame()) h.post(() -> quitar()); // sin internet: se reintenta solo
+                          if (r.isForMainFrame()) { pagina = "error " + e.getDescription(); h.post(() -> quitar()); } // se reintenta solo
+                      }
+                  });
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override public boolean onConsoleMessage(ConsoleMessage m) {
+                          if (m.messageLevel() == ConsoleMessage.MessageLevel.ERROR) pagina = "error: " + m.message();
+                          return true;
                       }
                   });
                   web.addJavascriptInterface(new Object() {
-                      @JavascriptInterface public void listo(boolean si) { h.post(() -> { hay = si; ver(true); }); }
+                      @JavascriptInterface public void listo(boolean si) { h.post(() -> { hay = si; pagina = "lista"; ver(true); }); }
                       @JavascriptInterface public void medida(int ancho, int alto) {
                           h.post(() -> {
                               p.width = (int) (Math.max(40, Math.min(160, ancho)) * d);
@@ -359,6 +377,7 @@ jobs:
                   hay = false;
                   oculta(true);
                   wm.addView(web, p);
+                  pagina = "cargando";
                   web.loadUrl(MainActivity.URL + "/burbuja.html");
               }
 
@@ -371,7 +390,7 @@ jobs:
 
               void ver(boolean enWa) {
                   if (web == null) return;
-                  oculta(!(enWa && hay && salio == 0));
+                  oculta(!(enWa && salio == 0)); // visible en WhatsApp aunque la pagina aun no responda
                   wm.updateViewLayout(web, p);
               }
 
@@ -415,12 +434,14 @@ jobs:
                       long ahora = System.currentTimeMillis();
                       if (wa) {
                           salio = 0;
-                          if (web == null) { try { crear(); } catch (Throwable t) { web = null; } }
+                          vioWa = true;
+                          if (web == null) { try { crear(); } catch (Throwable t) { pagina = "no abrió: " + t; web = null; } }
                           else ver(true);
                       } else if (web != null) {
                           if (salio == 0) { salio = ahora; ver(false); }
                           else if (ahora - salio > 60000) quitar(); // libera memoria e internet
                       }
+                      informar();
                       h.postDelayed(this, encendida ? 1200 : 5000);
                   }
               };
@@ -435,7 +456,7 @@ jobs:
                       ev.getNextEvent(e);
                       int t = e.getEventType();
                       if (t == 1) actual = e.getPackageName();
-                      else if (t == 16 || t == 17 || (t == 2 && e.getPackageName().equals(actual))) actual = null;
+                      else if (t == 16 || t == 17) actual = null;
                   }
                   ultima = ahora - 1500;
               }
