@@ -22,11 +22,13 @@ jobs:
           gradle-version: 8.9
 
       - name: Crear proyecto
+        env:
+          FIRMA: ${{ secrets.FIRMA }}
         run: |
           P=app/src/main
           mkdir -p $P/java/com/mambo/app $P/res/drawable
           mkdir -p $P/res/values
-          echo "${{ secrets.FIRMA }}" | base64 -d > firma.jks
+          echo "$FIRMA" | base64 -d > firma.jks
           echo "<resources><string name=\"cliente\">$WEB_CLIENT_ID</string><string name=\"repo\">$GITHUB_REPOSITORY</string><integer name=\"version\">$GITHUB_RUN_NUMBER</integer></resources>" > $P/res/values/ids.xml
           printf 'android.useAndroidX=true\n' > gradle.properties
           curl -fsSL https://mamboweb.iamduvalin-43c.workers.dev/img/logo.jpg -o $P/res/drawable/logo.jpg
