@@ -1,320 +1,776 @@
-import type { Plugin, Ctx } from '../../core/types.js'
-import { getTarget } from '../../core/utils.js'
-import * as Gacha from '../../core/GachaBase.js'
-import { tarjeta, ESPECIES } from '../../core/PetsBase.js'
-import * as R from '../../core/RachaBase.js'
-import { getContext } from '../../core/utils.js'
-import { groupCfg } from '../../core/database.js'
+name: Crear APK
+on:
+  push:
+  workflow_dispatch:
 
-const category = 'Rachita'
-const invitaciones = new Map<string, { de: string; para: string; nombre: string; vence: number }>() // id del mensaje de invitación
+env:
+  # Pega aquí tu ID de cliente WEB (termina en .apps.googleusercontent.com)
+  WEB_CLIENT_ID: 245481846097-ulq0c42o4lcqjlnj3eklitve26s512kq.apps.googleusercontent.com
 
-// Se acepta respondiendo al mensaje de invitación con "RachaAceptar" (no es un comando).
-async function aceptar(ctx: Ctx) {
-  const { sender, msg, body, reply, from, isGroup } = ctx
-  if (body.toLowerCase().replace(/[^a-z]/g, '') !== 'rachaaceptar') return false
-  if (isGroup && groupCfg(from).apagado) return false
-  const id = getContext(msg).stanzaId
-  const inv = id ? invitaciones.get(id) : undefined
-  if (!inv || inv.vence < Date.now()) {
-    await reply('Responde directamente al mensaje de invitación (dura 10 min) con *RachaAceptar*.')
-    return true
-  }
-  if (inv.para !== sender) {
-    await reply('Esa invitación es para otra persona 👀')
-    return true
-  }
-  invitaciones.delete(id)
-  if (await R.buscar(sender) || await R.buscar(inv.de)) {
-    await reply('Alguno de los dos ya tiene rachita.')
-    return true
-  }
-  const r = R.nueva(inv.de, sender, { [inv.de]: inv.nombre, [sender]: msg?.pushName || 'Alguien' })
-  await R.guardar(r)
-  await mostrar(ctx, r)
-  return true
-}
-const SIN = '🥚 Todavía no tienes rachita. Invita a alguien con *.rinvitar @persona*'
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
 
-/** Manda una página HTML al chat (embebida; si no se puede, con botón de link; si no, texto). */
-async function enviarPagina({ sock, from, msg, reply }: Ctx, titulo: string, html: string, pestana: string, texto: string, boton: string): Promise<boolean> {
-  try {
-    if (await Gacha.enviarHtmlEmbebido({ sock, from, msg, titulo, html, pestana })) return true
-    const url = Gacha.publicarHtml(html)
-    if (url && typeof sock.sendMixedButtons === 'function') {
-      await sock.sendMixedButtons(from, texto, [{ name: 'cta_url', params: { display_text: boton, url, merchant_url: url } }], { quoted: msg })
-      return true
-    }
-  } catch (e) {
-    console.log('[rachita] ' + e)
-  }
-  await reply(texto)
-  return false
-}
+      - name: Crear proyecto
+        env:
+          FIRMA: ${{ secrets.FIRMA }}
+        run: |
+          P=app/src/main
+          mkdir -p $P/java/com/mambo/app $P/res/drawable
+          mkdir -p $P/res/values
+          echo "$FIRMA" | base64 -d > firma.jks
+          echo "<resources><string name=\"cliente\">$WEB_CLIENT_ID</string><string name=\"repo\">$GITHUB_REPOSITORY</string><integer name=\"version\">$GITHUB_RUN_NUMBER</integer></resources>" > $P/res/values/ids.xml
+          printf 'android.useAndroidX=true\n' > gradle.properties
+          curl -fsSL https://mamboweb.iamduvalin-43c.workers.dev/img/logo.jpg -o $P/res/drawable/logo.jpg
 
-// La animación sale una vez y al terminar la misma página cambia a la rachita normal (no se queda en la animación).
-const ANIMACIONES: Record<string, (r: R.Rachita, prueba: boolean) => { titulo: string; html: string; texto: string }> = {
-  nacer: (r, prueba) => ({
-    titulo: '🐣 ¡Está naciendo!',
-    html: R.htmlNacimiento({ especie: r.especie, nombre: r.nombre, siguiente: R.htmlRachita(r), id: prueba ? undefined : r._id }),
-    texto: `🐣 ¡*${r.nombre}* está naciendo!`
-  })
-}
-/** Devuelve true si mandó la página (que termina mostrando la rachita normal). */
-async function animar(ctx: Ctx, r: R.Rachita, id: string, prueba = false): Promise<boolean> {
-  const a = ANIMACIONES[id]?.(r, prueba)
-  return a ? enviarPagina(ctx, a.titulo, a.html, 'NACIMIENTO', a.texto, 'Ver nacimiento') : false
-}
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
 
-async function mostrar({ sock, from, msg, reply }: Ctx, r: R.Rachita) {
-  R.avisar(r) // así la burbuja de la app recibe el dibujo aunque hoy ya la hayan cuidado
-  const texto = tarjeta({
-    emoji: '🔥', titulo: r.nombre.toUpperCase(),
-    lineas: [`Racha: ${r.racha} · ${R.etapa(r.racha).nombre}`, `✨ ${r.mimitos} mimitos`,
-      ...(r.record >= 3 ? [`Género: ${R.ACENTOS[r.genero || 'neutro'].emoji} ${R.ACENTOS[r.genero || 'neutro'].nombre}`] : []),
-      ...r.miembros.map(m => `${r.nombres[m]}: ${(r.hoy.hechos[m] || []).map(k => R.CUIDADOS[k].emoji).join('') || 'falta hoy'}`)],
-    tip: r.record >= 3 && !r.genero ? 'Cuídenla con .ralimentar .rbanar .rjugar .rmimar · Elijan su género con .rgenero' : 'Cuídenla con .ralimentar .rbanar .rjugar .rmimar'
-  })
-  try {
-    const html = R.htmlRachita(r)
-    if (await Gacha.enviarHtmlEmbebido({ sock, from, msg, titulo: '🔥 Rachita', html, pestana: 'RACHITA' })) return
-    const url = Gacha.publicarHtml(html)
-    if (url && typeof sock.sendMixedButtons === 'function') {
-      return await sock.sendMixedButtons(from, texto, [{ name: 'cta_url', params: { display_text: 'Ver rachita', url, merchant_url: url } }], { quoted: msg })
-    }
-  } catch (e) {
-    console.log('[rachita] ' + e)
-  }
-  return reply(texto)
-}
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.mambo.app'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.mambo.app'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER'))
+                  versionName System.getenv('GITHUB_RUN_NUMBER')
+              }
+              signingConfigs {
+                  debug {
+                      storeFile rootProject.file('firma.jks')
+                      storePassword 'mambo-app'
+                      keyAlias 'mambo'
+                      keyPassword 'mambo-app'
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          dependencies {
+              implementation 'androidx.activity:activity:1.9.3'
+              implementation 'com.caverock:androidsvg-aar:1.4'
+              implementation 'androidx.credentials:credentials:1.3.0'
+              implementation 'androidx.credentials:credentials-play-services-auth:1.3.0'
+              implementation 'com.google.android.libraries.identity.googleid:googleid:1.1.1'
+          }
+          EOF
 
-const cuidado = (name: string, que: R.Cuidado): Plugin => ({
-  name, category, description: `Cuidar la rachita (${R.CUIDADOS[que].emoji})`,
-  async run(ctx) {
-    const { sender, reply } = ctx
-    await R.enCola(sender, async r => {
-      if (!r) return reply(SIN)
-      if (R.estado(r) !== 'viva') return reply('💤 Tu rachita está dormida. Mírala con *.rachita*')
-      const { ok, subio, animacion } = R.cuidar(r, sender, que)
-      if (!ok) return reply('✅ Ya hiciste ese cuidado hoy.')
-      // quien la dispara la ve ya (en el chat, así la ve quien esté ahí); la otra persona la ve en su próximo .rachita
-      if (animacion) R.animacionVista(r, sender, animacion)
-      await R.guardar(r)
-      await reply(`${R.CUIDADOS[que].emoji} *${r.nombre}* ${R.CUIDADOS[que].hecho}. +${R.PREMIO} mimitos${subio ? `\n🔥 ¡Racha de ${r.racha}!` : ''}`)
-      if (animacion) await animar(ctx, r, animacion)
-    })
-  }
-})
+          cat > $P/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+            <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"/>
+            <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+            <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions"/>
+            <application android:label="Mambo" android:icon="@drawable/logo" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
+                        android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <receiver android:name=".Arranque" android:exported="false">
+                <intent-filter>
+                  <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                  <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                </intent-filter>
+              </receiver>
+              <service android:name=".Burbuja" android:exported="false" android:foregroundServiceType="specialUse">
+                <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="burbuja de racha sobre WhatsApp"/>
+              </service>
+            </application>
+          </manifest>
+          EOF
 
-export default [
-  {
-    name: 'rachita', category, description: 'Ver su mascota de racha',
-    before: aceptar,
-    start: () => { R.crearIndices().catch(() => {}) },
-    async run(ctx) {
-      await R.enCola(ctx.sender, async r => {
-        if (!r) return ctx.reply(SIN)
-        const pendientes = [...(r.pendientes?.[ctx.sender] || [])]
-        if (pendientes.length) {
-          for (const id of pendientes) R.animacionVista(r, ctx.sender, id)
-          await R.guardar(r)
-          // la animación termina en la rachita normal; si no se pudo mandar, se muestra la tarjeta de siempre
-          if (await animar(ctx, r, pendientes[pendientes.length - 1])) return
-        }
-        return mostrar(ctx, r)
-      })
-    }
-  },
-  {
-    name: 'rinvitar', category, description: 'Invitar a alguien a una rachita', usage: '@usuario', group: true,
-    async run({ sender, msg, args, reply }) {
-      const otro = getTarget(msg, args)
-      if (!otro || otro === sender) return reply('Menciona a la otra persona: *.rinvitar @persona*')
-      if (await R.buscar(sender) || await R.buscar(otro)) return reply('Alguno de los dos ya tiene rachita. Usa *.rsalir* para dejarla.')
-      const enviado = await reply(`💌 @${otro.split('@')[0]}, ¿quieres cuidar una rachita juntos? Responde a *este mensaje* con *RachaAceptar* (10 min).`, { mentions: [otro] })
-      invitaciones.set(enviado.key.id, { de: sender, para: otro, nombre: msg?.pushName || 'Alguien', vence: Date.now() + 10 * 60_000 })
-    }
-  },
-  cuidado('ralimentar', 'alimentar'),
-  cuidado('rbanar', 'banar'),
-  cuidado('rjugar', 'jugar'),
-  cuidado('rmimar', 'mimar'),
-  {
-    name: 'rtienda', category, description: 'Cosméticos de la rachita',
-    async run({ sender, reply }) {
-      const r = await R.buscar(sender)
-      const linea = ([id, c]: [string, R.Cosmetico]) => {
-        const suyo = r?.cosmeticos.includes(id)
-        const precio = `${c.precio} mimitos${c.racha ? ` (racha ${c.racha})` : ''}`
-        if (suyo) return `${c.emoji} *${id}* — ya es suyo`
-        if (c.temporada && !R.enTemporada(c, sender)) return `🔒 *${id}* — fuera de temporada`
-        return `${c.emoji} *${id}* — ${precio}${c.temporada ? ` · solo hasta el ${c.temporada.fin}` : ''}`
-      }
-      const todos = Object.entries(R.COSMETICOS)
-      const aparte = (f: (c: R.Cosmetico) => boolean) => todos.filter(([, c]) => f(c)).map(linea)
-      const lineas = [
-        ...aparte(c => !c.temporada && c.espacio !== 'ambiente'),
-        '', '🛋️ *Ambientes* (cambian todo el cuarto)', ...aparte(c => c.espacio === 'ambiente'),
-        '', '🎄 *Temporada: Navidad*', ...aparte(c => !!c.temporada)
-      ]
-      await reply(tarjeta({ emoji: '🎀', titulo: 'TIENDA', lineas, tip: '.rcomprar nombre · .rponer nombre · .rponer quitar' }))
-    }
-  },
-  {
-    name: 'rcomprar', category, description: 'Comprar un cosmético', usage: '<nombre>',
-    async run({ sender, args, reply }) {
-      const id = (args[0] || '').toLowerCase()
-      const c = Object.hasOwn(R.COSMETICOS, id) ? R.COSMETICOS[id] : null
-      if (!c) return reply('Mira los nombres en *.rtienda*')
-      await R.enCola(sender, async r => {
-        if (!r) return reply(SIN)
-        if (r.cosmeticos.includes(id)) return reply('Ya lo tienen.')
-        if (!R.enTemporada(c, sender)) return reply(`🎄 Ese solo se vende en ${c.temporada!.nombre} (${c.temporada!.desde.split('-').reverse().join('/')} al ${c.temporada!.hasta.split('-').reverse().join('/')}). ¡Vuelve el próximo año!`)
-        if (r.record < c.racha) return reply(`🔒 Se desbloquea con racha ${c.racha}.`)
-        if (r.mimitos < c.precio) return reply(`Les faltan ${c.precio - r.mimitos} mimitos.`)
-        r.mimitos -= c.precio
-        r.cosmeticos.push(id)
-        r.equipo[c.espacio] = id
-        await R.guardar(r)
-        await reply(`${c.emoji} ¡*${c.nombre}* comprado y puesto!`)
-      })
-    }
-  },
-  {
-    name: 'rponer', category, description: 'Ponerle o quitarle cosméticos', usage: '<nombre | quitar>',
-    async run({ sender, args, reply }) {
-      const id = (args[0] || '').toLowerCase()
-      await R.enCola(sender, async r => {
-        if (!r) return reply(SIN)
-        if (id === 'quitar') r.equipo = {}
-        else if (r.cosmeticos.includes(id)) r.equipo[R.COSMETICOS[id].espacio] = id
-        else return reply('No tienen ese cosmético.')
-        await R.guardar(r)
-        await reply('🎀 Listo. Mírala con *.rachita*')
-      })
-    }
-  },
-  {
-    name: 'rgenero', category, description: 'Elegir el género de la rachita (después de que nace)', usage: '<hombre | mujer | neutro>',
-    async run({ sender, args, reply }) {
-      const op = (args[0] || '').toLowerCase().normalize('NFD').replace(/[^a-z]/g, '')
-      const g: R.Genero | null = ['hombre', 'nino', 'chico', 'macho', 'masculino', 'rojo'].includes(op) ? 'hombre'
-        : ['mujer', 'nina', 'chica', 'hembra', 'femenino', 'rosa'].includes(op) ? 'mujer'
-        : ['neutro', 'celeste', 'ninguno', 'quitar'].includes(op) ? 'neutro' : null
-      await R.enCola(sender, async r => {
-        if (!r) return reply(SIN)
-        if (r.record < 3) return reply('🥚 Todavía no nace. Cuando llegue a racha 3 podrán elegir su género.')
-        if (!g) return reply('Elijan: *.rgenero hombre* ❤️ · *.rgenero mujer* 🌸 · *.rgenero neutro* 🩵')
-        r.genero = g
-        await R.guardar(r)
-        await reply(`${R.ACENTOS[g].emoji} *${r.nombre}* ahora es ${g === 'neutro' ? 'neutro (celestito)' : g === 'hombre' ? 'hombrecito (rojito)' : 'mujercita (rosita)'}. Mírala con *.rachita*`)
-      })
-    }
-  },
-  {
-    name: 'rnacer', aliases: ['ranimacion'], category, description: 'Probar la animación de nacimiento (sin rachita)', usage: '[especie] [nombre]', owner: true,
-    async run(ctx) {
-      const pedida = (ctx.args[0] || '').toLowerCase()
-      const especies = Object.keys(ESPECIES)
-      const especie = especies.includes(pedida) ? pedida : especies[Math.floor(Math.random() * especies.length)]
-      const nombre = (especies.includes(pedida) ? ctx.args.slice(1) : ctx.args).join(' ').slice(0, 16) || 'Mochi'
-      const falsa = R.nueva('5210000000001@s.whatsapp.net', '5210000000002@s.whatsapp.net', { '5210000000001@s.whatsapp.net': 'Ana', '5210000000002@s.whatsapp.net': 'Luis' })
-      Object.assign(falsa, { especie, nombre, racha: 3, record: 3, mimitos: 30 })
-      await animar(ctx, falsa, 'nacer', true)
-    }
-  },
-  {
-    name: 'rrevivir', category, description: 'Revivir la rachita',
-    async run({ sender, reply }) {
-      await R.enCola(sender, async r => {
-        if (!r) return reply(SIN)
-        const vida = R.estado(r)
-        if (vida === 'viva') return reply('Tu rachita está viva 💗')
-        if (vida === 'muerta') return reply('Ya pasó el plazo. Usa *.rsalir* y empiecen otra.')
-        if (r.mimitos < R.PRECIO_REVIVIR) return reply(`Necesitan ${R.PRECIO_REVIVIR} mimitos y tienen ${r.mimitos}.`)
-        R.revivir(r)
-        await R.guardar(r)
-        await reply(`✨ *${r.nombre}* despertó. ¡Cuídenla hoy los dos!`)
-      })
-    }
-  },
-  {
-    name: 'rnombre', category, description: 'Cambiarle el nombre', usage: '<nombre>',
-    async run({ sender, text, reply }) {
-      const nombre = text.trim().slice(0, 16)
-      if (!nombre) return reply('Escribe el nombre: *.rnombre Mochi*')
-      await R.enCola(sender, async r => {
-        if (!r) return reply(SIN)
-        r.nombre = nombre
-        await R.guardar(r)
-        await reply(`💗 Ahora se llama *${nombre}*`)
-      })
-    }
-  },
-  {
-    name: 'rpregunta', category, description: 'La pregunta del día para los dos',
-    async run({ sender, reply }) {
-      const r = await R.buscar(sender)
-      if (!r) return reply(SIN)
-      await reply(`💭 *Pregunta del día*\n${R.preguntaDe(r.hoy.dia)}\n\nContesten los dos con *.rresponder tu respuesta*`)
-    }
-  },
-  {
-    name: 'rresponder', category, description: 'Contestar la pregunta del día', usage: '<respuesta>',
-    async run({ sender, text, reply }) {
-      const texto = text.trim().slice(0, 200)
-      if (!texto) return reply('Escribe tu respuesta: *.rresponder ...*')
-      await R.enCola(sender, async r => {
-        if (!r) return reply(SIN)
-        if (r.pregunta?.dia !== r.hoy.dia) r.pregunta = { dia: r.hoy.dia, respuestas: {} }
-        const resp = r.pregunta.respuestas
-        if (resp[sender]) return reply('Ya respondiste hoy.')
-        resp[sender] = texto
-        r.mimitos += 15
-        await R.guardar(r)
-        if (!r.miembros.every(m => resp[m])) return reply('✅ Guardada. +15 mimitos. Falta la otra persona.')
-        await reply(`💞 *${R.preguntaDe(r.hoy.dia)}*\n\n${r.miembros.map(m => `*${r.nombres[m]}:* ${resp[m]}`).join('\n')}`)
-      })
-    }
-  },
-  {
-    name: 'rnota', category, description: 'Dejar una notita en la rachita', usage: '<mensaje>',
-    async run({ sender, text, reply }) {
-      const texto = text.trim().slice(0, 120)
-      if (!texto) return reply('Escribe la notita: *.rnota te quiero*')
-      await R.enCola(sender, async r => {
-        if (!r) return reply(SIN)
-        r.nota = { de: sender, texto }
-        await R.guardar(r)
-        await reply('💌 Notita pegada. Se ve en *.rachita*')
-      })
-    }
-  },
-  {
-    name: 'rlogros', category, description: 'Hitos de su racha',
-    async run({ sender, reply }) {
-      const r = await R.buscar(sender)
-      if (!r) return reply(SIN)
-      await reply(tarjeta({ emoji: '🏅', titulo: 'LOGROS', lineas: R.LOGROS.map(([d, n]) => `${r.record >= d ? '✅' : '🔒'} ${n} (${d})`) }))
-    }
-  },
-  {
-    name: 'rtop', category, description: 'Las rachitas más largas',
-    async run({ reply }) {
-      const lista = await R.mejores()
-      if (!lista.length) return reply('Todavía nadie tiene récord.')
-      await reply(tarjeta({ emoji: '🏆', titulo: 'TOP RACHITAS', lineas: lista.map((r, i) => `${i + 1}. *${r.nombre}* — ${r.record} días (${r.miembros.map(m => r.nombres[m]).join(' y ')})`) }))
-    }
-  },
-  {
-    name: 'rsalir', category, description: 'Borrar su rachita', usage: 'confirmar',
-    async run({ sender, args, reply }) {
-      await R.enCola(sender, async r => {
-        if (!r) return reply(SIN)
-        if (args[0] !== 'confirmar') return reply('⚠️ Se borra para los dos, con sus cosméticos. Escribe *.rsalir confirmar*')
-        await R.borrar(r)
-        await reply('👋 Rachita borrada.')
-      })
-    }
-  }
-] satisfies Plugin[]
+          cat > $P/java/com/mambo/app/MainActivity.java <<'EOF'
+          package com.mambo.app;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.webkit.*;
+          import android.widget.*;
+          import androidx.credentials.*;
+          import androidx.credentials.exceptions.*;
+          import com.google.android.libraries.identity.googleid.*;
+
+          public class MainActivity extends Activity {
+              static final String URL = "https://mamboweb.iamduvalin-43c.workers.dev";
+              WebView web;
+              ValueCallback<Uri[]> archivos;
+              int paso = 0; // 1 = esperando permiso de superponer, 2 = esperando acceso de uso
+
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  final SharedPreferences sp = getSharedPreferences("crash", 0);
+                  String previo = sp.getString("e", null);
+                  if (previo != null) {
+                      sp.edit().remove("e").apply();
+                      new android.app.AlertDialog.Builder(this).setTitle("Error anterior").setMessage(previo).show();
+                  }
+                  Thread.setDefaultUncaughtExceptionHandler((t, ex) -> {
+                      java.io.StringWriter sw = new java.io.StringWriter();
+                      ex.printStackTrace(new java.io.PrintWriter(sw));
+                      String m = sw.toString();
+                      sp.edit().putString("e", m.substring(0, Math.min(m.length(), 1500))).commit();
+                      System.exit(1);
+                  });
+                  web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                          Uri u = r.getUrl();
+                          if (URL.endsWith("//" + u.getHost())) return false;
+                          try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception e) {}
+                          return true;
+                      }
+                  });
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                          if (archivos != null) archivos.onReceiveValue(null);
+                          archivos = cb;
+                          try { startActivityForResult(p.createIntent(), 1); }
+                          catch (Exception e) { archivos = null; return false; }
+                          return true;
+                      }
+                  });
+                  // Lo que la pagina puede pedirle a la app. La pagina decide cuando mostrar la burbuja y con que racha.
+                  web.addJavascriptInterface(new Object() {
+                      @JavascriptInterface public void google() { runOnUiThread(() -> entrarConGoogle()); }
+                      @JavascriptInterface public void burbuja(boolean on) { runOnUiThread(() -> { if (on) avanzar(); else apagar(); }); }
+                      @JavascriptInterface public boolean burbujaActiva() {
+                          return getSharedPreferences("burbuja", 0).getBoolean("on", false)
+                              && Settings.canDrawOverlays(MainActivity.this) && Burbuja.tieneUso(MainActivity.this);
+                      }
+                      @JavascriptInterface public void racha(int dias, String nombre, String etapa, boolean hoy, String estado, boolean hay) {
+                          getSharedPreferences("burbuja", 0).edit().putInt("dias", dias).putString("nombre", nombre)
+                              .putString("etapa", etapa).putBoolean("hoy", hoy).putString("estado", estado).putBoolean("hay", hay).apply();
+                      }
+                      @JavascriptInterface public void llave(String u, String k) {
+                          getSharedPreferences("burbuja", 0).edit().putString("u", u).putString("k", k).apply();
+                          if (u.isEmpty()) getSharedPreferences("burbuja", 0).edit().putBoolean("hay", false).remove("dibujo").apply();
+                      }
+                  }, "MamboApp");
+                  // Sin boton arriba: la pagina ocupa toda la pantalla.
+                  FrameLayout raiz = new FrameLayout(this);
+                  raiz.setFitsSystemWindows(true);
+                  raiz.addView(web, new FrameLayout.LayoutParams(-1, -1));
+                  setContentView(raiz);
+                  boton = new Button(this);
+                  boton.setText("\u2B07 Actualizar app");
+                  boton.setAllCaps(false);
+                  boton.setTextColor(0xFFFFFFFF);
+                  boton.setTextSize(16);
+                  android.graphics.drawable.GradientDrawable verde = new android.graphics.drawable.GradientDrawable();
+                  verde.setColor(0xFF12A66A);
+                  float dens = getResources().getDisplayMetrics().density;
+                  verde.setCornerRadius(24 * dens);
+                  boton.setBackground(verde);
+                  boton.setPadding((int) (22 * dens), 0, (int) (22 * dens), 0);
+                  boton.setVisibility(android.view.View.GONE);
+                  boton.setOnClickListener(v -> actualizar());
+                  FrameLayout.LayoutParams abajo = new FrameLayout.LayoutParams(-2, (int) (48 * dens), android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL);
+                  abajo.bottomMargin = (int) (90 * dens);
+                  raiz.addView(boton, abajo);
+                  web.loadUrl(URL);
+                  if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 2);
+                  if (getSharedPreferences("burbuja", 0).getBoolean("on", false)
+                      && Settings.canDrawOverlays(this) && Burbuja.tieneUso(this)) {
+                      startForegroundService(new Intent(this, Burbuja.class));
+                  }
+              }
+
+              Button boton;
+              String apkNuevo;
+              long buscado = 0;
+              boolean bajando = false;
+
+              // Si en GitHub hay un APK mas nuevo que este, muestra el boton
+              void buscarActualizacion() {
+                  if (System.currentTimeMillis() - buscado < 120000) return;
+                  buscado = System.currentTimeMillis();
+                  new Thread(() -> {
+                      try {
+                          java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
+                              "https://api.github.com/repos/" + getString(R.string.repo) + "/releases/latest").openConnection();
+                          c.setConnectTimeout(8000);
+                          c.setReadTimeout(8000);
+                          String txt = new java.util.Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A").next();
+                          org.json.JSONObject r = new org.json.JSONObject(txt);
+                          if (Integer.parseInt(r.getString("tag_name").substring(1)) <= getResources().getInteger(R.integer.version)) return;
+                          String apk = r.getJSONArray("assets").getJSONObject(0).getString("browser_download_url");
+                          runOnUiThread(() -> { apkNuevo = apk; boton.setVisibility(android.view.View.VISIBLE); });
+                      } catch (Exception e) {} // sin internet o repo privado: no sale el boton
+                  }).start();
+              }
+
+              // Descarga el APK con barra de progreso y se lo entrega a Android para instalarlo
+              void actualizar() {
+                  if (bajando) return;
+                  if (!getPackageManager().canRequestPackageInstalls()) {
+                      Toast.makeText(this, "Activa 'Instalar apps desconocidas' para Mambo, regresa y toca Actualizar", Toast.LENGTH_LONG).show();
+                      startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+                      return;
+                  }
+                  bajando = true;
+                  ProgressBar barra = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+                  barra.setMax(100);
+                  int margen = (int) (24 * getResources().getDisplayMetrics().density);
+                  FrameLayout hueco = new FrameLayout(this);
+                  hueco.setPadding(margen, margen / 2, margen, 0);
+                  hueco.addView(barra);
+                  android.app.AlertDialog aviso = new android.app.AlertDialog.Builder(this)
+                      .setTitle("Actualizando Mambo").setMessage("Descargando 0%").setView(hueco).setCancelable(false).show();
+                  new Thread(() -> {
+                      android.content.pm.PackageInstaller.Session sesion = null;
+                      try {
+                          android.content.pm.PackageInstaller instalador = getPackageManager().getPackageInstaller();
+                          android.content.pm.PackageInstaller.SessionParams datos = new android.content.pm.PackageInstaller.SessionParams(
+                              android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                          datos.setAppPackageName(getPackageName());
+                          if (android.os.Build.VERSION.SDK_INT >= 31)
+                              datos.setRequireUserAction(android.content.pm.PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+                          int id = instalador.createSession(datos);
+                          sesion = instalador.openSession(id);
+                          java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(apkNuevo).openConnection();
+                          c.setConnectTimeout(15000);
+                          c.setReadTimeout(30000);
+                          long total = c.getContentLengthLong(), van = 0;
+                          try (java.io.InputStream in = c.getInputStream();
+                               java.io.OutputStream out = sesion.openWrite("mambo.apk", 0, -1)) {
+                              byte[] trozo = new byte[65536];
+                              int n, antes = -1;
+                              while ((n = in.read(trozo)) > 0) {
+                                  out.write(trozo, 0, n);
+                                  van += n;
+                                  int pct = total > 0 ? (int) (van * 100 / total) : 0;
+                                  if (pct != antes) {
+                                      antes = pct;
+                                      runOnUiThread(() -> { barra.setProgress(pct); aviso.setMessage("Descargando " + pct + "%"); });
+                                  }
+                              }
+                              sesion.fsync(out);
+                          }
+                          if (total > 0 && van != total) throw new java.io.IOException("descarga incompleta");
+                          Intent vuelta = new Intent(this, MainActivity.class).setAction("INSTALACION");
+                          int banderas = android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                              | (android.os.Build.VERSION.SDK_INT >= 31 ? android.app.PendingIntent.FLAG_MUTABLE : 0);
+                          sesion.commit(android.app.PendingIntent.getActivity(this, id, vuelta, banderas).getIntentSender());
+                          sesion.close();
+                          runOnUiThread(() -> { aviso.dismiss(); bajando = false; });
+                      } catch (Exception e) {
+                          if (sesion != null) try { sesion.abandon(); } catch (Exception x) {}
+                          runOnUiThread(() -> {
+                              aviso.dismiss();
+                              bajando = false;
+                              Toast.makeText(this, "No se pudo actualizar: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                          });
+                      }
+                  }).start();
+              }
+
+              // Android contesta aqui: si pide confirmacion se abre su pantalla de instalar
+              @Override protected void onNewIntent(Intent i) {
+                  super.onNewIntent(i);
+                  if (!"INSTALACION".equals(i.getAction())) return;
+                  int estado = i.getIntExtra(android.content.pm.PackageInstaller.EXTRA_STATUS, -999);
+                  if (estado == android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                      Intent confirmar = i.getParcelableExtra(Intent.EXTRA_INTENT);
+                      if (confirmar != null) startActivity(confirmar);
+                  } else if (estado != android.content.pm.PackageInstaller.STATUS_SUCCESS) {
+                      Toast.makeText(this, "No se instaló: " + i.getStringExtra(android.content.pm.PackageInstaller.EXTRA_STATUS_MESSAGE), Toast.LENGTH_LONG).show();
+                  }
+              }
+
+
+              // Pide los permisos que falten (uno por uno) y al final enciende la burbuja.
+              void avanzar() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      paso = 1;
+                      Toast.makeText(this, "Activa 'Mostrar sobre otras apps' para Mambo y regresa", Toast.LENGTH_LONG).show();
+                      startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                      return;
+                  }
+                  if (!Burbuja.tieneUso(this)) {
+                      paso = 2;
+                      Toast.makeText(this, "Activa el acceso de uso para Mambo (asi sabe cuando abres WhatsApp) y regresa", Toast.LENGTH_LONG).show();
+                      try { startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:" + getPackageName()))); }
+                      catch (Exception e) { startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)); }
+                      return;
+                  }
+                  paso = 0;
+                  getSharedPreferences("burbuja", 0).edit().putBoolean("on", true).apply();
+                  startForegroundService(new Intent(this, Burbuja.class));
+                  refrescar();
+              }
+
+              void apagar() {
+                  paso = 0;
+                  getSharedPreferences("burbuja", 0).edit().putBoolean("on", false).apply();
+                  stopService(new Intent(this, Burbuja.class));
+                  refrescar();
+              }
+
+              void refrescar() { web.evaluateJavascript("typeof render==='function'&&render()", null); }
+
+              @Override protected void onResume() {
+                  super.onResume();
+                  if (boton != null) buscarActualizacion();
+                  if (paso == 1 && Settings.canDrawOverlays(this)) avanzar();
+                  else if (paso == 2 && Burbuja.tieneUso(this)) avanzar();
+                  else paso = 0;
+                  if (web != null) refrescar(); // por si la burbuja se cerro con pulsacion larga
+              }
+
+              void entrarConGoogle() {
+                  try {
+                      GetSignInWithGoogleOption opcion = new GetSignInWithGoogleOption.Builder(getString(R.string.cliente)).build();
+                      GetCredentialRequest pedido = new GetCredentialRequest.Builder().addCredentialOption(opcion).build();
+                      CredentialManager.create(this).getCredentialAsync(this, pedido, null, getMainExecutor(),
+                          new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
+                              @Override public void onResult(GetCredentialResponse r) {
+                                  try {
+                                      String token = GoogleIdTokenCredential.createFrom(r.getCredential().getData()).getIdToken();
+                                      web.evaluateJavascript("firebase.auth().signInWithCredential(firebase.auth.GoogleAuthProvider.credential("
+                                          + org.json.JSONObject.quote(token) + ")).catch(e => alert(e.message))", null);
+                                  } catch (Throwable t) {
+                                      Toast.makeText(MainActivity.this, "Token: " + t, Toast.LENGTH_LONG).show();
+                                  }
+                              }
+                              @Override public void onError(GetCredentialException e) {
+                                  Toast.makeText(MainActivity.this, "Google: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                              }
+                          });
+                  } catch (Throwable t) {
+                      Toast.makeText(this, "Error: " + t, Toast.LENGTH_LONG).show();
+                  }
+              }
+
+              @Override protected void onActivityResult(int code, int res, Intent data) {
+                  if (code == 1 && archivos != null) {
+                      archivos.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, data));
+                      archivos = null;
+                  }
+              }
+
+              @Override public void onBackPressed() {
+                  if (web.canGoBack()) web.goBack(); else super.onBackPressed();
+              }
+          }
+          EOF
+
+          cat > $P/java/com/mambo/app/Arranque.java <<'EOF'
+          package com.mambo.app;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.provider.Settings;
+
+          public class Arranque extends BroadcastReceiver {
+              @Override public void onReceive(Context c, Intent i) {
+                  if (c.getSharedPreferences("burbuja", 0).getBoolean("on", false) && Settings.canDrawOverlays(c) && Burbuja.tieneUso(c))
+                      try { c.startForegroundService(new Intent(c, Burbuja.class)); } catch (Exception e) {}
+              }
+          }
+          EOF
+
+
+          cat > $P/java/com/mambo/app/Burbuja.java <<'EOF'
+          package com.mambo.app;
+          import android.app.AppOpsManager;
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.Service;
+          import android.app.usage.UsageEvents;
+          import android.app.usage.UsageStatsManager;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.graphics.Bitmap;
+          import android.graphics.Canvas;
+          import android.graphics.PixelFormat;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Handler;
+          import android.os.IBinder;
+          import android.os.Looper;
+          import android.os.PowerManager;
+          import android.provider.Settings;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.widget.FrameLayout;
+          import android.widget.ImageView;
+          import android.widget.TextView;
+          import com.caverock.androidsvg.SVG;
+          import org.json.JSONObject;
+
+          // Animalito de la racha asomandose de un cuadro. Solo se ve mientras WhatsApp esta al frente.
+          public class Burbuja extends Service {
+              WindowManager wm;
+              WindowManager.LayoutParams p;
+              FrameLayout caja;
+              ImageView mascota;
+              TextView huevo, dias;
+              GradientDrawable cuadro, placa;
+              final Handler h = new Handler(Looper.getMainLooper());
+              String actual = null;            // app que esta al frente
+              String dibujado = "", informe = "";
+              long ultima = 0, pedido = 0;
+              boolean visible = false;
+              float d;
+              android.widget.LinearLayout panel;   // la tarjeta que sale al tocar
+              int fuera = 0;
+              long revisado = 0, salto = 0;        // ultima revision de permisos y proximo saltito
+              String pintado = "";
+
+              @Override public IBinder onBind(Intent i) { return null; }
+
+              static boolean tieneUso(Context c) {
+                  AppOpsManager ao = (AppOpsManager) c.getSystemService(Context.APP_OPS_SERVICE);
+                  return ao.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), c.getPackageName()) == AppOpsManager.MODE_ALLOWED;
+              }
+
+              @Override public int onStartCommand(Intent i, int f, int id) { return START_STICKY; }
+
+              SharedPreferences sp() { return getSharedPreferences("burbuja", 0); }
+              int dp(int n) { return (int) (n * d); }
+
+              Notification aviso(String texto) {
+                  return new Notification.Builder(this, "b").setSmallIcon(R.drawable.logo)
+                      .setContentTitle("Burbuja de racha activa").setContentText(texto).setOnlyAlertOnce(true).build();
+              }
+
+              @Override public void onCreate() {
+                  super.onCreate();
+                  d = getResources().getDisplayMetrics().density;
+                  NotificationManager nm = getSystemService(NotificationManager.class);
+                  nm.createNotificationChannel(new NotificationChannel("b", "Burbuja", NotificationManager.IMPORTANCE_LOW));
+                  startForeground(1, aviso("Aparece al abrir WhatsApp"));
+
+                  caja = new FrameLayout(this);
+                  View fondo = new View(this);
+                  cuadro = new GradientDrawable();
+                  cuadro.setColor(0xFF1B1530);
+                  cuadro.setCornerRadius(dp(16));
+                  fondo.setBackground(cuadro);
+                  FrameLayout.LayoutParams f = new FrameLayout.LayoutParams(dp(60), dp(42), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+                  f.bottomMargin = dp(8);
+                  caja.addView(fondo, f);
+
+                  mascota = new ImageView(this);
+                  mascota.setScaleType(ImageView.ScaleType.FIT_END);
+                  FrameLayout.LayoutParams m = new FrameLayout.LayoutParams(dp(64), dp(62), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+                  m.bottomMargin = dp(13);
+                  caja.addView(mascota, m);
+
+                  huevo = new TextView(this);
+                  huevo.setText("\uD83D\uDC23");
+                  huevo.setTextSize(30);
+                  FrameLayout.LayoutParams e = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+                  e.bottomMargin = dp(16);
+                  caja.addView(huevo, e);
+
+                  dias = new TextView(this);
+                  dias.setTextColor(0xFFFFFFFF);
+                  dias.setTextSize(11);
+                  dias.setTypeface(null, android.graphics.Typeface.BOLD);
+                  dias.setPadding(dp(7), dp(1), dp(7), dp(1));
+                  placa = new GradientDrawable();
+                  placa.setColor(0xFF1B1530);
+                  placa.setCornerRadius(dp(9));
+                  dias.setBackground(placa);
+                  caja.addView(dias, new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+
+                  wm = getSystemService(WindowManager.class);
+                  p = new WindowManager.LayoutParams(dp(72), dp(82),
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+                  p.gravity = Gravity.TOP | Gravity.LEFT;
+                  p.y = dp(200);
+                  caja.setOnTouchListener((v, ev) -> tocar(ev));
+                  caja.setVisibility(View.GONE);
+                  wm.addView(caja, p);
+                  android.content.IntentFilter pantalla = new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF);
+                  pantalla.addAction(Intent.ACTION_SCREEN_ON);
+                  registerReceiver(alPantalla, pantalla);
+                  h.post(tick);
+              }
+
+              // Lee la rachita de la pagina (sin abrir nada) y la guarda
+              void pedir() {
+                  final String u = sp().getString("u", ""), k = sp().getString("k", "");
+                  if (u.isEmpty()) return;
+                  new Thread(() -> {
+                      try {
+                          java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
+                              MainActivity.URL + "/api/burbuja?u=" + u + "&k=" + k).openConnection();
+                          c.setConnectTimeout(8000);
+                          c.setReadTimeout(8000);
+                          JSONObject r = new JSONObject(new java.util.Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A").next()).optJSONObject("r");
+                          if (r == null) return;
+                          sp().edit().putInt("dias", r.optInt("racha")).putInt("record", r.optInt("record"))
+                              .putString("nombre", r.optString("nombre")).putString("usuarios", r.optString("usuarios"))
+                              .putString("estado", r.optString("estado", "viva"))
+                              .putBoolean("hoy", r.optBoolean("hoyListo")).putString("dibujo", r.optString("dibujo")).putBoolean("hay", true).apply();
+                      } catch (Exception e) {} // sin internet: queda lo ultimo que se leyo
+                  }).start();
+              }
+
+              void pintar() {
+                  SharedPreferences sp = sp();
+                  String clave = sp.getInt("dias", 0) + sp.getString("estado", "") + sp.getBoolean("hoy", false) + sp.getString("dibujo", "").hashCode() + sp.getString("u", "");
+                  if (clave.equals(pintado)) return;   // si nada cambio, no se redibuja
+                  pintado = clave;
+                  String estado = sp.getString("estado", "viva");
+                  boolean muerta = "muerta".equals(estado), revive = "revivible".equals(estado);
+                  dias.setText((muerta ? "\uD83D\uDCA4 " : revive ? "\uD83E\uDE79 " : "\uD83D\uDD25 ") + sp.getInt("dias", 0));
+                  int color = muerta ? 0xFF9AA0A6 : revive ? 0xFFFFC857 : sp.getBoolean("hoy", false) ? 0xFF3DDC97 : 0xFFFF8FB8;
+                  cuadro.setStroke(dp(2), color);
+                  placa.setStroke(dp(2), color);
+                  String svg = sp.getString("dibujo", "");
+                  if (!svg.equals(dibujado)) {
+                      dibujado = svg;
+                      Bitmap b = dibujar(svg, dp(64), dp(62));
+                      mascota.setImageBitmap(b);
+                      huevo.setVisibility(b == null ? View.VISIBLE : View.GONE);
+                  }
+                  String texto = sp.getString("u", "").isEmpty() ? "Abre Mambo una vez para conectar"
+                      : "v" + getResources().getInteger(R.integer.version) + " · animalito: " + (svg.isEmpty() ? "el bot aún no lo manda" : "listo");
+                  if (!texto.equals(informe)) {
+                      informe = texto;
+                      getSystemService(NotificationManager.class).notify(1, aviso(texto));
+                  }
+              }
+
+              Bitmap dibujar(String svg, int ancho, int alto) {
+                  if (svg.isEmpty()) return null;
+                  try {
+                      SVG s = SVG.getFromString(svg);
+                      Bitmap b = Bitmap.createBitmap(ancho, alto, Bitmap.Config.ARGB_8888);
+                      s.setDocumentWidth(ancho);
+                      s.setDocumentHeight(alto);
+                      s.renderToCanvas(new Canvas(b));
+                      return b;
+                  } catch (Throwable t) { return null; }
+              }
+
+              // Saltito corto: el resto del tiempo esta quieto, para no gastar bateria
+              void saltar(View v) {
+                  v.animate().cancel();
+                  v.setPivotX(v.getWidth() / 2f);
+                  v.setPivotY(v.getHeight());
+                  v.animate().translationY(-dp(6)).scaleX(0.95f).scaleY(1.06f).setDuration(220).withEndAction(() ->
+                      v.animate().translationY(0).scaleX(1.07f).scaleY(0.93f).setDuration(200).withEndAction(() ->
+                          v.animate().scaleX(1f).scaleY(1f).setDuration(140).start()).start()).start();
+              }
+
+              TextView texto(String t, int tam, int color, boolean fuerte) {
+                  TextView v = new TextView(this);
+                  v.setText(t);
+                  v.setTextSize(tam);
+                  v.setTextColor(color);
+                  v.setGravity(Gravity.CENTER);
+                  if (fuerte) v.setTypeface(null, android.graphics.Typeface.BOLD);
+                  v.setPadding(0, dp(3), 0, dp(3));
+                  return v;
+              }
+
+              GradientDrawable forma(int color, int radio) {
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(color);
+                  g.setCornerRadius(dp(radio));
+                  return g;
+              }
+
+              // Tarjeta sencilla: mascota, usuarios y barra de nivel
+              void abrirPanel() {
+                  SharedPreferences sp = sp();
+                  int racha = sp.getInt("dias", 0);
+                  int desde = racha < 3 ? 0 : racha < 14 ? 3 : racha < 50 ? 14 : 0;
+                  int meta = racha < 3 ? 3 : racha < 14 ? 14 : 50;
+                  String premio = racha < 3 ? "para nacer" : racha < 14 ? "para ser joven" : racha < 50 ? "para ser adulto" : "etapa máxima";
+                  String etapa = racha < 3 ? "Huevito" : racha < 14 ? "Cría" : racha < 50 ? "Joven" : "Adulto";
+
+                  panel = new android.widget.LinearLayout(this);
+                  panel.setOrientation(android.widget.LinearLayout.VERTICAL);
+                  panel.setPadding(dp(18), dp(14), dp(18), dp(16));
+                  GradientDrawable fondo = forma(0xFF1B1530, 24);
+                  fondo.setStroke(dp(2), 0xFFFF8FB8);
+                  panel.setBackground(fondo);
+
+                  ImageView foto = new ImageView(this);
+                  Bitmap b = dibujar(sp.getString("dibujo", ""), dp(130), dp(124));
+                  if (b != null) foto.setImageBitmap(b);
+                  panel.addView(foto, new android.widget.LinearLayout.LayoutParams(-1, b == null ? 0 : dp(124)));
+                  panel.addView(texto(sp.getString("nombre", "Tu rachita"), 20, 0xFFFFFFFF, true));
+                  String usuarios = sp.getString("usuarios", "");
+                  if (!usuarios.isEmpty()) panel.addView(texto(usuarios, 13, 0xFFFFB8D4, false));
+                  panel.addView(texto(etapa + " · Récord " + sp.getInt("record", 0), 12, 0xFFB9B2D6, false));
+
+                  FrameLayout barra = new FrameLayout(this);
+                  barra.setBackground(forma(0xFF3A3158, 6));
+                  View lleno = new View(this);
+                  lleno.setBackground(forma(0xFF7FD6FF, 6));
+                  float parte = Math.max(0f, Math.min(1f, (racha - desde) / (float) (meta - desde)));
+                  barra.addView(lleno, new FrameLayout.LayoutParams((int) (dp(204) * parte), -1));
+                  android.widget.LinearLayout.LayoutParams lb = new android.widget.LinearLayout.LayoutParams(dp(204), dp(12));
+                  lb.topMargin = dp(8);
+                  lb.gravity = Gravity.CENTER_HORIZONTAL;
+                  panel.addView(barra, lb);
+                  panel.addView(texto("🔥 " + racha + "/" + meta + " días " + premio, 12, 0xFFFFFFFF, true));
+
+                  WindowManager.LayoutParams lp = new WindowManager.LayoutParams(dp(240), -2,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                          | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH, PixelFormat.TRANSLUCENT);
+                  lp.gravity = Gravity.CENTER;
+                  panel.setOnTouchListener((v, ev) -> {   // tocar la tarjeta o fuera de ella la cierra
+                      if (ev.getAction() == MotionEvent.ACTION_UP || ev.getAction() == MotionEvent.ACTION_OUTSIDE) cerrarPanel();
+                      return true;
+                  });
+                  wm.addView(panel, lp);
+                  panel.setAlpha(0f);
+                  panel.setScaleX(0.85f);
+                  panel.setScaleY(0.85f);
+                  panel.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(160).withEndAction(() -> saltar(foto)).start();
+              }
+
+              void cerrarPanel() {
+                  if (panel == null) return;
+                  wm.removeView(panel);
+                  panel = null;
+              }
+
+              float x0, y0; int px, py; long t0; boolean movio;
+
+              boolean tocar(MotionEvent e) {
+                  if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                      x0 = e.getRawX(); y0 = e.getRawY(); px = p.x; py = p.y; t0 = e.getEventTime(); movio = false;
+                  } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                      int dx = (int) (e.getRawX() - x0), dy = (int) (e.getRawY() - y0);
+                      if (Math.abs(dx) > 12 || Math.abs(dy) > 12) movio = true;
+                      p.x = px + dx; p.y = py + dy;
+                      wm.updateViewLayout(caja, p);
+                  } else if (e.getAction() == MotionEvent.ACTION_UP && !movio) {
+                      // Toque largo: quitar la burbuja. Toque corto: ver la rachita ahi mismo.
+                      if (e.getEventTime() - t0 > 600) {
+                          sp().edit().putBoolean("on", false).apply();
+                          stopSelf();
+                      } else if (panel == null) abrirPanel();
+                      else cerrarPanel();
+                  }
+                  return true;
+              }
+
+              // Con la pantalla apagada no se revisa nada; al encenderla se vuelve a empezar
+              final android.content.BroadcastReceiver alPantalla = new android.content.BroadcastReceiver() {
+                  @Override public void onReceive(Context c, Intent i) {
+                      h.removeCallbacks(tick);
+                      if (Intent.ACTION_SCREEN_ON.equals(i.getAction())) h.post(tick);
+                      else {
+                          visible = false;
+                          caja.setVisibility(View.GONE);
+                          mascota.animate().cancel();
+                          cerrarPanel();
+                      }
+                  }
+              };
+
+              final Runnable tick = new Runnable() {
+                  @Override public void run() {
+                      long ahora = System.currentTimeMillis();
+                      boolean revisar = ahora - revisado > 30000;   // los permisos casi nunca cambian
+                      if (revisar) revisado = ahora;
+                      if (revisar && (!tieneUso(Burbuja.this) || !Settings.canDrawOverlays(Burbuja.this))) {
+                          sp().edit().putBoolean("on", false).apply();
+                          stopSelf();
+                          return;
+                      }
+                      boolean encendida = getSystemService(PowerManager.class).isInteractive();
+                      if (encendida) try { leerPrimerPlano(); } catch (Throwable t) {}
+                      boolean wa = encendida && ("com.whatsapp".equals(actual) || "com.whatsapp.w4b".equals(actual));
+                      if (wa && ahora - pedido > 60000) { pedido = ahora; pedir(); }
+                      fuera = wa ? 0 : fuera + 1;
+                      // para salir se piden dos lecturas seguidas: asi no parpadea al cambiar de chat
+                      boolean mostrar = sp().getBoolean("hay", false) && (wa || (visible && fuera < 2 && encendida));
+                      if (mostrar) pintar();
+                      if (mostrar != visible) {
+                          visible = mostrar;
+                          caja.setVisibility(mostrar ? View.VISIBLE : View.GONE);
+                          if (!mostrar) cerrarPanel();
+                          salto = ahora + 500;
+                      }
+                      if (mostrar && ahora >= salto) { salto = ahora + 8000; saltar(mascota); }
+                      // 0.3 s dentro de WhatsApp (para quitarse rapido al salir), 0.6 s fuera
+                      if (encendida) h.postDelayed(this, wa ? 300 : 600);
+                  }
+              };
+
+              // Mira que app paso al frente (1 = al frente, 16/17 = pantalla apagada o bloqueada).
+              void leerPrimerPlano() {
+                  UsageStatsManager um = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
+                  long ahora = System.currentTimeMillis();
+                  UsageEvents ev = um.queryEvents(ultima == 0 ? ahora - 2 * 3600000L : ultima, ahora);
+                  UsageEvents.Event e = new UsageEvents.Event();
+                  while (ev.hasNextEvent()) {
+                      ev.getNextEvent(e);
+                      int t = e.getEventType();
+                      if (t == 1) actual = e.getPackageName();
+                      else if (t == 16 || t == 17 || (t == 2 && e.getPackageName().equals(actual))) actual = null; // 2 = WhatsApp dejo de estar al frente
+                  }
+                  ultima = ahora - 1500;
+              }
+
+              @Override public void onDestroy() {
+                  h.removeCallbacks(tick);
+                  unregisterReceiver(alPantalla);
+                  cerrarPanel();
+                  if (caja != null) wm.removeView(caja);
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+      - name: Compilar
+        run: gradle :app:assembleDebug --no-daemon
+
+      - name: Publicar versión
+        if: github.ref_name == github.event.repository.default_branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk Mambo.apk
+          gh release create "v$GITHUB_RUN_NUMBER" Mambo.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Mambo $GITHUB_RUN_NUMBER" --notes "APK nuevo" --latest
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mambo-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
