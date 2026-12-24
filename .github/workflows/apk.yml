@@ -66,6 +66,7 @@ jobs:
           }
           dependencies {
               implementation 'androidx.activity:activity:1.9.3'
+              implementation 'com.caverock:androidsvg-aar:1.4'
               implementation 'androidx.credentials:credentials:1.3.0'
               implementation 'androidx.credentials:credentials-play-services-auth:1.3.0'
               implementation 'com.google.android.libraries.identity.googleid:googleid:1.1.1'
@@ -161,6 +162,10 @@ jobs:
                       @JavascriptInterface public void racha(int dias, String nombre, String etapa, boolean hoy, String estado, boolean hay) {
                           getSharedPreferences("burbuja", 0).edit().putInt("dias", dias).putString("nombre", nombre)
                               .putString("etapa", etapa).putBoolean("hoy", hoy).putString("estado", estado).putBoolean("hay", hay).apply();
+                      }
+                      @JavascriptInterface public void llave(String u, String k) {
+                          getSharedPreferences("burbuja", 0).edit().putString("u", u).putString("k", k).apply();
+                          if (u.isEmpty()) getSharedPreferences("burbuja", 0).edit().putBoolean("hay", false).remove("dibujo").apply();
                       }
                   }, "MamboApp");
                   // Sin boton arriba: la pagina ocupa toda la pantalla.
@@ -289,7 +294,11 @@ jobs:
           import android.app.usage.UsageStatsManager;
           import android.content.Context;
           import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.graphics.Bitmap;
+          import android.graphics.Canvas;
           import android.graphics.PixelFormat;
+          import android.graphics.drawable.GradientDrawable;
           import android.os.Handler;
           import android.os.IBinder;
           import android.os.Looper;
@@ -297,34 +306,28 @@ jobs:
           import android.provider.Settings;
           import android.view.Gravity;
           import android.view.MotionEvent;
+          import android.view.View;
           import android.view.WindowManager;
-          import android.webkit.*;
+          import android.widget.FrameLayout;
+          import android.widget.ImageView;
+          import android.widget.TextView;
+          import com.caverock.androidsvg.SVG;
+          import org.json.JSONObject;
 
-          // Burbuja flotante. El dibujo vive en la pagina (burbuja.html); la app solo la muestra sobre WhatsApp.
+          // Animalito de la racha asomandose de un cuadro. Solo se ve mientras WhatsApp esta al frente.
           public class Burbuja extends Service {
               WindowManager wm;
               WindowManager.LayoutParams p;
-              WebView web;                 // solo existe mientras se usa WhatsApp
-              android.widget.FrameLayout caja;     // la ventana flotante
-              android.widget.TextView respaldo;    // circulo nativo, se ve mientras la pagina no se dibuje
+              FrameLayout caja;
+              ImageView mascota;
+              TextView huevo, dias;
+              GradientDrawable cuadro, placa;
               final Handler h = new Handler(Looper.getMainLooper());
-              String actual = null;        // app que esta al frente
-              long ultima = 0;             // hasta donde ya leimos eventos de uso
-              long salio = 0;              // cuando se dejo WhatsApp
-              boolean hay = false;         // la pagina ya tiene una rachita que mostrar
+              String actual = null;            // app que esta al frente
+              String dibujado = "", informe = "";
+              long ultima = 0, pedido = 0;
+              boolean visible = false;
               float d;
-              boolean vioWa = false;       // para el diagnostico de la notificacion
-              String pagina = "sin abrir", informe = "";
-
-              // La notificacion dice en que paso va, para saber donde falla
-              void informar() {
-                  String t = "v" + getResources().getInteger(R.integer.version) + " · WhatsApp detectado: " + (vioWa ? "sí" : "no") + " · página: " + pagina;
-                  if (t.equals(informe)) return;
-                  informe = t;
-                  getSystemService(NotificationManager.class).notify(1, new Notification.Builder(this, "b")
-                      .setSmallIcon(R.drawable.logo).setContentTitle("Burbuja de racha activa").setContentText(t)
-                      .setStyle(new Notification.BigTextStyle().bigText(t)).setOnlyAlertOnce(true).build());
-              }
 
               @Override public IBinder onBind(Intent i) { return null; }
 
@@ -335,96 +338,113 @@ jobs:
 
               @Override public int onStartCommand(Intent i, int f, int id) { return START_STICKY; }
 
+              SharedPreferences sp() { return getSharedPreferences("burbuja", 0); }
+              int dp(int n) { return (int) (n * d); }
+
+              Notification aviso(String texto) {
+                  return new Notification.Builder(this, "b").setSmallIcon(R.drawable.logo)
+                      .setContentTitle("Burbuja de racha activa").setContentText(texto).setOnlyAlertOnce(true).build();
+              }
+
               @Override public void onCreate() {
                   super.onCreate();
+                  d = getResources().getDisplayMetrics().density;
                   NotificationManager nm = getSystemService(NotificationManager.class);
                   nm.createNotificationChannel(new NotificationChannel("b", "Burbuja", NotificationManager.IMPORTANCE_LOW));
-                  startForeground(1, new Notification.Builder(this, "b")
-                      .setSmallIcon(R.drawable.logo).setContentTitle("Burbuja de racha activa").build());
-                  d = getResources().getDisplayMetrics().density;
+                  startForeground(1, aviso("Aparece al abrir WhatsApp"));
+
+                  caja = new FrameLayout(this);
+                  View fondo = new View(this);
+                  cuadro = new GradientDrawable();
+                  cuadro.setColor(0xFF1B1530);
+                  cuadro.setCornerRadius(dp(16));
+                  fondo.setBackground(cuadro);
+                  FrameLayout.LayoutParams f = new FrameLayout.LayoutParams(dp(60), dp(42), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+                  f.bottomMargin = dp(8);
+                  caja.addView(fondo, f);
+
+                  mascota = new ImageView(this);
+                  mascota.setScaleType(ImageView.ScaleType.FIT_END);
+                  FrameLayout.LayoutParams m = new FrameLayout.LayoutParams(dp(64), dp(62), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+                  m.bottomMargin = dp(13);
+                  caja.addView(mascota, m);
+
+                  huevo = new TextView(this);
+                  huevo.setText("\uD83D\uDC23");
+                  huevo.setTextSize(30);
+                  FrameLayout.LayoutParams e = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+                  e.bottomMargin = dp(16);
+                  caja.addView(huevo, e);
+
+                  dias = new TextView(this);
+                  dias.setTextColor(0xFFFFFFFF);
+                  dias.setTextSize(11);
+                  dias.setTypeface(null, android.graphics.Typeface.BOLD);
+                  dias.setPadding(dp(7), dp(1), dp(7), dp(1));
+                  placa = new GradientDrawable();
+                  placa.setColor(0xFF1B1530);
+                  placa.setCornerRadius(dp(9));
+                  dias.setBackground(placa);
+                  caja.addView(dias, new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+
                   wm = getSystemService(WindowManager.class);
-                  p = new WindowManager.LayoutParams((int) (72 * d), (int) (82 * d),
+                  p = new WindowManager.LayoutParams(dp(72), dp(82),
                       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-                      PixelFormat.TRANSLUCENT);
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
                   p.gravity = Gravity.TOP | Gravity.LEFT;
-                  p.y = (int) (200 * d);
+                  p.y = dp(200);
+                  caja.setOnTouchListener((v, ev) -> tocar(ev));
+                  caja.setVisibility(View.GONE);
+                  wm.addView(caja, p);
                   h.post(tick);
               }
 
-              void crear() {
-                  web = new WebView(this);
-                  web.setBackgroundColor(0);
-                  web.getSettings().setJavaScriptEnabled(true);
-                  web.getSettings().setDomStorageEnabled(true);
-                  web.setWebViewClient(new WebViewClient() {
-                      @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return true; }
-                      @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
-                          if (r.isForMainFrame()) { pagina = "error " + e.getDescription(); h.post(() -> quitar()); } // se reintenta solo
-                      }
-                  });
-                  web.setWebChromeClient(new WebChromeClient() {
-                      @Override public boolean onConsoleMessage(ConsoleMessage m) {
-                          if (m.messageLevel() == ConsoleMessage.MessageLevel.ERROR) pagina = "error: " + m.message();
-                          return true;
-                      }
-                  });
-                  web.addJavascriptInterface(new Object() {
-                      @JavascriptInterface public void listo(boolean si) { h.post(() -> {
-                              hay = si; pagina = "lista"; ver(true);
-                              // el respaldo se quita solo cuando la pagina de verdad ya se puede dibujar
-                              if (web != null) web.postVisualStateCallback(1, new WebView.VisualStateCallback() {
-                                  @Override public void onComplete(long id) { if (respaldo != null) respaldo.setVisibility(android.view.View.GONE); }
-                              });
-                          }); }
-                      @JavascriptInterface public void medida(int ancho, int alto) {
-                          h.post(() -> {
-                              p.width = (int) (Math.max(40, Math.min(160, ancho)) * d);
-                              p.height = (int) (Math.max(40, Math.min(160, alto)) * d);
-                              if (web != null) wm.updateViewLayout(caja, p);
-                          });
-                      }
-                  }, "MamboBurbuja");
-                  web.setOnTouchListener((v, e) -> tocar(e));
-                  hay = false;
-                  caja = new android.widget.FrameLayout(this);
-                  respaldo = new android.widget.TextView(this);
-                  android.content.SharedPreferences sp = getSharedPreferences("burbuja", 0);
-                  respaldo.setText("\uD83D\uDD25\n" + sp.getInt("dias", 0));
-                  respaldo.setGravity(Gravity.CENTER);
-                  respaldo.setTextColor(0xFFFFFFFF);
-                  android.graphics.drawable.GradientDrawable circulo = new android.graphics.drawable.GradientDrawable();
-                  circulo.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-                  circulo.setColor(0xFF1B1530);
-                  circulo.setStroke((int) (3 * d), 0xFFFF8FB8);
-                  respaldo.setBackground(circulo);
-                  respaldo.setOnTouchListener((v, e) -> tocar(e));
-                  caja.addView(respaldo, new android.widget.FrameLayout.LayoutParams((int) (56 * d), (int) (56 * d), Gravity.CENTER));
-                  caja.addView(web, new android.widget.FrameLayout.LayoutParams(-1, -1));
-                  oculta(false);
-                  wm.addView(caja, p);
-                  pagina = "cargando";
-                  web.loadUrl(MainActivity.URL + "/burbuja.html");
+              // Lee la rachita de la pagina (sin abrir nada) y la guarda
+              void pedir() {
+                  final String u = sp().getString("u", ""), k = sp().getString("k", "");
+                  if (u.isEmpty()) return;
+                  new Thread(() -> {
+                      try {
+                          java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
+                              MainActivity.URL + "/api/burbuja?u=" + u + "&k=" + k).openConnection();
+                          c.setConnectTimeout(8000);
+                          c.setReadTimeout(8000);
+                          JSONObject r = new JSONObject(new java.util.Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A").next()).optJSONObject("r");
+                          if (r == null) return;
+                          sp().edit().putInt("dias", r.optInt("racha")).putString("estado", r.optString("estado", "viva"))
+                              .putBoolean("hoy", r.optBoolean("hoyListo")).putString("dibujo", r.optString("dibujo")).putBoolean("hay", true).apply();
+                      } catch (Exception e) {} // sin internet: queda lo ultimo que se leyo
+                  }).start();
               }
 
-              // Oculta = transparente y sin recibir toques, para no estorbar
-              void oculta(boolean si) {
-                  p.alpha = si ? 0f : 1f;
-                  if (si) p.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-                  else p.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-              }
-
-              void ver(boolean enWa) {
-                  if (web == null) return;
-                  oculta(!(enWa && salio == 0)); // visible en WhatsApp aunque la pagina aun no responda
-                  wm.updateViewLayout(caja, p);
-              }
-
-              void quitar() {
-                  if (web == null) return;
-                  wm.removeView(caja);
-                  web.destroy();
-                  web = null;
+              void pintar() {
+                  SharedPreferences sp = sp();
+                  String estado = sp.getString("estado", "viva");
+                  boolean muerta = "muerta".equals(estado), revive = "revivible".equals(estado);
+                  dias.setText((muerta ? "\uD83D\uDCA4 " : revive ? "\uD83E\uDE79 " : "\uD83D\uDD25 ") + sp.getInt("dias", 0));
+                  int color = muerta ? 0xFF9AA0A6 : revive ? 0xFFFFC857 : sp.getBoolean("hoy", false) ? 0xFF3DDC97 : 0xFFFF8FB8;
+                  cuadro.setStroke(dp(2), color);
+                  placa.setStroke(dp(2), color);
+                  String svg = sp.getString("dibujo", "");
+                  if (!svg.equals(dibujado)) {
+                      dibujado = svg;
+                      Bitmap b = null;
+                      if (!svg.isEmpty()) try {
+                          SVG s = SVG.getFromString(svg);
+                          b = Bitmap.createBitmap(dp(64), dp(62), Bitmap.Config.ARGB_8888);
+                          s.setDocumentWidth(b.getWidth());
+                          s.setDocumentHeight(b.getHeight());
+                          s.renderToCanvas(new Canvas(b));
+                      } catch (Throwable t) { b = null; }
+                      mascota.setImageBitmap(b);
+                      huevo.setVisibility(b == null ? View.VISIBLE : View.GONE);
+                  }
+                  String texto = sp.getString("u", "").isEmpty() ? "Abre Mambo una vez para conectar"
+                      : "v" + getResources().getInteger(R.integer.version) + " · animalito: " + (svg.isEmpty() ? "el bot aún no lo manda" : "listo");
+                  if (!texto.equals(informe)) {
+                      informe = texto;
+                      getSystemService(NotificationManager.class).notify(1, aviso(texto));
+                  }
               }
 
               float x0, y0; int px, py; long t0; boolean movio;
@@ -436,11 +456,11 @@ jobs:
                       int dx = (int) (e.getRawX() - x0), dy = (int) (e.getRawY() - y0);
                       if (Math.abs(dx) > 12 || Math.abs(dy) > 12) movio = true;
                       p.x = px + dx; p.y = py + dy;
-                      if (web != null) wm.updateViewLayout(caja, p);
+                      wm.updateViewLayout(caja, p);
                   } else if (e.getAction() == MotionEvent.ACTION_UP && !movio) {
                       // Toque largo: quitar la burbuja. Toque corto: abrir Mambo.
                       if (e.getEventTime() - t0 > 600) {
-                          getSharedPreferences("burbuja", 0).edit().putBoolean("on", false).apply();
+                          sp().edit().putBoolean("on", false).apply();
                           stopSelf();
                       } else startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                   }
@@ -450,7 +470,7 @@ jobs:
               final Runnable tick = new Runnable() {
                   @Override public void run() {
                       if (!tieneUso(Burbuja.this) || !Settings.canDrawOverlays(Burbuja.this)) {
-                          getSharedPreferences("burbuja", 0).edit().putBoolean("on", false).apply();
+                          sp().edit().putBoolean("on", false).apply();
                           stopSelf();
                           return;
                       }
@@ -458,16 +478,10 @@ jobs:
                       if (encendida) try { leerPrimerPlano(); } catch (Throwable t) {}
                       boolean wa = encendida && ("com.whatsapp".equals(actual) || "com.whatsapp.w4b".equals(actual));
                       long ahora = System.currentTimeMillis();
-                      if (wa) {
-                          salio = 0;
-                          vioWa = true;
-                          if (web == null) { try { crear(); } catch (Throwable t) { pagina = "no abrió: " + t; web = null; } }
-                          else ver(true);
-                      } else if (web != null) {
-                          if (salio == 0) { salio = ahora; ver(false); }
-                          else if (ahora - salio > 60000) quitar(); // libera memoria e internet
-                      }
-                      informar();
+                      if (wa && ahora - pedido > 60000) { pedido = ahora; pedir(); }
+                      boolean mostrar = wa && sp().getBoolean("hay", false);
+                      if (mostrar) pintar();
+                      if (mostrar != visible) { visible = mostrar; caja.setVisibility(mostrar ? View.VISIBLE : View.GONE); }
                       h.postDelayed(this, encendida ? 1200 : 5000);
                   }
               };
@@ -488,8 +502,8 @@ jobs:
               }
 
               @Override public void onDestroy() {
-                  h.removeCallbacksAndMessages(null);
-                  quitar();
+                  h.removeCallbacks(tick);
+                  if (caja != null) wm.removeView(caja);
                   super.onDestroy();
               }
           }
