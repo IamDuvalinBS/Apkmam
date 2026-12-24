@@ -10,6 +10,8 @@ env:
 jobs:
   apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/setup-java@v4
         with:
@@ -25,7 +27,7 @@ jobs:
           mkdir -p $P/java/com/mambo/app $P/res/drawable
           mkdir -p $P/res/values
           echo "${{ secrets.FIRMA }}" | base64 -d > firma.jks
-          echo "<resources><string name=\"cliente\">$WEB_CLIENT_ID</string></resources>" > $P/res/values/ids.xml
+          echo "<resources><string name=\"cliente\">$WEB_CLIENT_ID</string><string name=\"repo\">$GITHUB_REPOSITORY</string><integer name=\"version\">$GITHUB_RUN_NUMBER</integer></resources>" > $P/res/values/ids.xml
           printf 'android.useAndroidX=true\n' > gradle.properties
           curl -fsSL https://mamboweb.iamduvalin-43c.workers.dev/img/logo.jpg -o $P/res/drawable/logo.jpg
 
@@ -44,8 +46,8 @@ jobs:
                   applicationId 'com.mambo.app'
                   minSdk 26
                   targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER'))
+                  versionName System.getenv('GITHUB_RUN_NUMBER')
               }
               signingConfigs {
                   debug {
@@ -164,10 +166,37 @@ jobs:
                   raiz.addView(web, new FrameLayout.LayoutParams(-1, -1));
                   setContentView(raiz);
                   web.loadUrl(URL);
+                  buscarActualizacion();
                   if (getSharedPreferences("burbuja", 0).getBoolean("on", false)
                       && Settings.canDrawOverlays(this) && Burbuja.tieneUso(this)) {
                       startForegroundService(new Intent(this, Burbuja.class));
                   }
+              }
+
+              // Si en GitHub hay un APK mas nuevo que este, ofrece descargarlo.
+              void buscarActualizacion() {
+                  new Thread(() -> {
+                      try {
+                          java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
+                              "https://api.github.com/repos/" + getString(R.string.repo) + "/releases/latest").openConnection();
+                          c.setConnectTimeout(8000);
+                          c.setReadTimeout(8000);
+                          String txt = new java.util.Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A").next();
+                          org.json.JSONObject r = new org.json.JSONObject(txt);
+                          int nueva = Integer.parseInt(r.getString("tag_name").substring(1));
+                          if (nueva <= getResources().getInteger(R.integer.version)) return;
+                          String apk = r.getJSONArray("assets").getJSONObject(0).getString("browser_download_url");
+                          runOnUiThread(() -> {
+                              if (isFinishing() || isDestroyed()) return;
+                              new android.app.AlertDialog.Builder(this).setTitle("Actualizar Mambo")
+                                  .setMessage("Hay una versión nueva. Se descargará y luego tocas Instalar.")
+                                  .setPositiveButton("Actualizar", (d, w) -> {
+                                      try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(apk))); } catch (Exception e) {}
+                                  })
+                                  .setNegativeButton("Después", null).show();
+                          });
+                      } catch (Exception e) {} // sin internet o sin versiones: no molesta
+                  }).start();
               }
 
               // Pide los permisos que falten (uno por uno) y al final enciende la burbuja.
@@ -256,30 +285,27 @@ jobs:
           import android.app.usage.UsageStatsManager;
           import android.content.Context;
           import android.content.Intent;
-          import android.content.SharedPreferences;
-          import android.graphics.Color;
           import android.graphics.PixelFormat;
-          import android.graphics.drawable.GradientDrawable;
           import android.os.Handler;
           import android.os.IBinder;
           import android.os.Looper;
+          import android.os.PowerManager;
           import android.provider.Settings;
           import android.view.Gravity;
           import android.view.MotionEvent;
-          import android.view.View;
           import android.view.WindowManager;
-          import android.widget.TextView;
+          import android.webkit.*;
 
-          // Burbuja flotante con la racha de MamboProyec. Solo se ve mientras WhatsApp o WhatsApp Business esta al frente.
+          // Burbuja flotante. El dibujo vive en la pagina (burbuja.html); la app solo la muestra sobre WhatsApp.
           public class Burbuja extends Service {
               WindowManager wm;
-              TextView vista;
-              GradientDrawable circulo;
+              WindowManager.LayoutParams p;
+              WebView web;                 // solo existe mientras se usa WhatsApp
               final Handler h = new Handler(Looper.getMainLooper());
-              String actual = null;       // app que esta al frente
-              long ultima = 0;            // hasta donde ya leimos eventos de uso
-              boolean visible = false;
-              String pintado = "";
+              String actual = null;        // app que esta al frente
+              long ultima = 0;             // hasta donde ya leimos eventos de uso
+              long salio = 0;              // cuando se dejo WhatsApp
+              boolean hay = false;         // la pagina ya tiene una rachita que mostrar
               float d;
 
               @Override public IBinder onBind(Intent i) { return null; }
@@ -297,50 +323,83 @@ jobs:
                   nm.createNotificationChannel(new NotificationChannel("b", "Burbuja", NotificationManager.IMPORTANCE_LOW));
                   startForeground(1, new Notification.Builder(this, "b")
                       .setSmallIcon(R.drawable.logo).setContentTitle("Burbuja de racha activa").build());
-
                   d = getResources().getDisplayMetrics().density;
-                  int lado = (int) (64 * d);
-                  circulo = new GradientDrawable();
-                  circulo.setShape(GradientDrawable.OVAL);
-                  circulo.setColor(Color.parseColor("#1B1530"));
-                  circulo.setStroke((int) (3 * d), Color.parseColor("#FF8FB8"));
-
-                  vista = new TextView(this);
-                  vista.setGravity(Gravity.CENTER);
-                  vista.setTextColor(Color.WHITE);
-                  vista.setTextSize(15);
-                  vista.setTypeface(null, android.graphics.Typeface.BOLD);
-                  vista.setBackground(circulo);
-                  vista.setVisibility(View.GONE);
-
                   wm = getSystemService(WindowManager.class);
-                  final WindowManager.LayoutParams p = new WindowManager.LayoutParams(lado, lado,
+                  p = new WindowManager.LayoutParams((int) (72 * d), (int) (82 * d),
                       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                      PixelFormat.TRANSLUCENT);
                   p.gravity = Gravity.TOP | Gravity.LEFT;
                   p.y = (int) (200 * d);
+                  h.post(tick);
+              }
 
-                  vista.setOnTouchListener(new View.OnTouchListener() {
-                      float x0, y0; int px, py; long t0; boolean movio;
-                      @Override public boolean onTouch(View v, MotionEvent e) {
-                          if (e.getAction() == MotionEvent.ACTION_DOWN) {
-                              x0 = e.getRawX(); y0 = e.getRawY(); px = p.x; py = p.y; t0 = e.getEventTime(); movio = false;
-                          } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
-                              int dx = (int) (e.getRawX() - x0), dy = (int) (e.getRawY() - y0);
-                              if (Math.abs(dx) > 12 || Math.abs(dy) > 12) movio = true;
-                              p.x = px + dx; p.y = py + dy; wm.updateViewLayout(v, p);
-                          } else if (e.getAction() == MotionEvent.ACTION_UP && !movio) {
-                              // Toque largo: quitar la burbuja. Toque corto: abrir Mambo.
-                              if (e.getEventTime() - t0 > 600) {
-                                  getSharedPreferences("burbuja", 0).edit().putBoolean("on", false).apply();
-                                  stopSelf();
-                              } else startActivity(new Intent(Burbuja.this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                          }
-                          return true;
+              void crear() {
+                  web = new WebView(this);
+                  web.setBackgroundColor(0);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return true; }
+                      @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                          if (r.isForMainFrame()) h.post(() -> quitar()); // sin internet: se reintenta solo
                       }
                   });
-                  wm.addView(vista, p);
-                  h.post(tick);
+                  web.addJavascriptInterface(new Object() {
+                      @JavascriptInterface public void listo(boolean si) { h.post(() -> { hay = si; ver(true); }); }
+                      @JavascriptInterface public void medida(int ancho, int alto) {
+                          h.post(() -> {
+                              p.width = (int) (Math.max(40, Math.min(160, ancho)) * d);
+                              p.height = (int) (Math.max(40, Math.min(160, alto)) * d);
+                              if (web != null) wm.updateViewLayout(web, p);
+                          });
+                      }
+                  }, "MamboBurbuja");
+                  web.setOnTouchListener((v, e) -> tocar(e));
+                  hay = false;
+                  oculta(true);
+                  wm.addView(web, p);
+                  web.loadUrl(MainActivity.URL + "/burbuja.html");
+              }
+
+              // Oculta = transparente y sin recibir toques, para no estorbar
+              void oculta(boolean si) {
+                  p.alpha = si ? 0f : 1f;
+                  if (si) p.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                  else p.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+              }
+
+              void ver(boolean enWa) {
+                  if (web == null) return;
+                  oculta(!(enWa && hay && salio == 0));
+                  wm.updateViewLayout(web, p);
+              }
+
+              void quitar() {
+                  if (web == null) return;
+                  wm.removeView(web);
+                  web.destroy();
+                  web = null;
+              }
+
+              float x0, y0; int px, py; long t0; boolean movio;
+
+              boolean tocar(MotionEvent e) {
+                  if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                      x0 = e.getRawX(); y0 = e.getRawY(); px = p.x; py = p.y; t0 = e.getEventTime(); movio = false;
+                  } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                      int dx = (int) (e.getRawX() - x0), dy = (int) (e.getRawY() - y0);
+                      if (Math.abs(dx) > 12 || Math.abs(dy) > 12) movio = true;
+                      p.x = px + dx; p.y = py + dy;
+                      if (web != null) wm.updateViewLayout(web, p);
+                  } else if (e.getAction() == MotionEvent.ACTION_UP && !movio) {
+                      // Toque largo: quitar la burbuja. Toque corto: abrir Mambo.
+                      if (e.getEventTime() - t0 > 600) {
+                          getSharedPreferences("burbuja", 0).edit().putBoolean("on", false).apply();
+                          stopSelf();
+                      } else startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                  }
+                  return true;
               }
 
               final Runnable tick = new Runnable() {
@@ -350,17 +409,23 @@ jobs:
                           stopSelf();
                           return;
                       }
-                      try { leerPrimerPlano(); } catch (Throwable t) {}
-                      boolean wa = "com.whatsapp".equals(actual) || "com.whatsapp.w4b".equals(actual);
-                      SharedPreferences sp = getSharedPreferences("burbuja", 0);
-                      boolean mostrar = wa && sp.getBoolean("hay", false);
-                      if (mostrar) pintar(sp);
-                      if (mostrar != visible) { visible = mostrar; vista.setVisibility(mostrar ? View.VISIBLE : View.GONE); }
-                      h.postDelayed(this, 1000);
+                      boolean encendida = getSystemService(PowerManager.class).isInteractive();
+                      if (encendida) try { leerPrimerPlano(); } catch (Throwable t) {}
+                      boolean wa = encendida && ("com.whatsapp".equals(actual) || "com.whatsapp.w4b".equals(actual));
+                      long ahora = System.currentTimeMillis();
+                      if (wa) {
+                          salio = 0;
+                          if (web == null) { try { crear(); } catch (Throwable t) { web = null; } }
+                          else ver(true);
+                      } else if (web != null) {
+                          if (salio == 0) { salio = ahora; ver(false); }
+                          else if (ahora - salio > 60000) quitar(); // libera memoria e internet
+                      }
+                      h.postDelayed(this, encendida ? 1200 : 5000);
                   }
               };
 
-              // Mira que app paso al frente desde la ultima revision (1 = actividad al frente, 16/17 = pantalla apagada o bloqueada).
+              // Mira que app paso al frente (1 = al frente, 16/17 = pantalla apagada o bloqueada).
               void leerPrimerPlano() {
                   UsageStatsManager um = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
                   long ahora = System.currentTimeMillis();
@@ -370,27 +435,14 @@ jobs:
                       ev.getNextEvent(e);
                       int t = e.getEventType();
                       if (t == 1) actual = e.getPackageName();
-                      else if (t == 16 || t == 17) actual = null;
+                      else if (t == 16 || t == 17 || (t == 2 && e.getPackageName().equals(actual))) actual = null;
                   }
                   ultima = ahora - 1500;
               }
 
-              void pintar(SharedPreferences sp) {
-                  int dias = sp.getInt("dias", 0);
-                  String estado = sp.getString("estado", "viva");
-                  boolean hoy = sp.getBoolean("hoy", false);
-                  String clave = dias + "|" + estado + "|" + hoy;
-                  if (clave.equals(pintado)) return;
-                  pintado = clave;
-                  boolean muerta = "muerta".equals(estado), revive = "revivible".equals(estado);
-                  String emoji = muerta ? "\uD83D\uDCA4" : revive ? "\uD83E\uDE79" : "\uD83D\uDD25";
-                  vista.setText(emoji + "\n" + dias);
-                  circulo.setStroke((int) (3 * d), Color.parseColor(muerta ? "#9AA0A6" : revive ? "#FFC857" : hoy ? "#3DDC97" : "#FF8FB8"));
-              }
-
               @Override public void onDestroy() {
-                  h.removeCallbacks(tick);
-                  if (vista != null) wm.removeView(vista);
+                  h.removeCallbacksAndMessages(null);
+                  quitar();
                   super.onDestroy();
               }
           }
@@ -398,6 +450,14 @@ jobs:
 
       - name: Compilar
         run: gradle :app:assembleDebug --no-daemon
+
+      - name: Publicar versión
+        if: github.ref_name == github.event.repository.default_branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk Mambo.apk
+          gh release create "v$GITHUB_RUN_NUMBER" Mambo.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Mambo $GITHUB_RUN_NUMBER" --notes "APK nuevo" --latest
 
       - uses: actions/upload-artifact@v4
         with:
