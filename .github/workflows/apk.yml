@@ -610,7 +610,7 @@ jobs:
                   return g;
               }
 
-              // Tarjeta sencilla: mascota, usuarios y barra de nivel
+              // Todo el hogar en grande; queda libre la parte de abajo para salir
               void abrirPanel() {
                   SharedPreferences sp = sp();
                   int racha = sp.getInt("dias", 0);
@@ -619,17 +619,18 @@ jobs:
                   String premio = racha < 3 ? "para nacer" : racha < 14 ? "para ser joven" : racha < 50 ? "para ser adulto" : "etapa máxima";
                   String etapa = racha < 3 ? "Huevito" : racha < 14 ? "Cría" : racha < 50 ? "Joven" : "Adulto";
 
+                  cerrarFx();
                   panel = new android.widget.LinearLayout(this);
                   panel.setOrientation(android.widget.LinearLayout.VERTICAL);
-                  panel.setPadding(dp(18), dp(14), dp(18), dp(16));
+                  panel.setPadding(dp(12), dp(12), dp(12), dp(10));
                   GradientDrawable fondo = forma(0xFF1B1530, 24);
                   fondo.setStroke(dp(2), 0xFFFF8FB8);
                   panel.setBackground(fondo);
 
-                  ImageView foto = new ImageView(this);
-                  Bitmap b = dibujar(sp.getString("dibujo", ""), dp(130), dp(124));
-                  if (b != null) foto.setImageBitmap(b);
-                  panel.addView(foto, new android.widget.LinearLayout.LayoutParams(-1, b == null ? 0 : dp(124)));
+                  String est = sp.getString("estado", "viva");
+                  Hogar casa = new Hogar(this, dibujar(sp.getString("dibujo", ""), dp(170), dp(162)),
+                      !"muerta".equals(est), !"muerta".equals(est) && racha >= 3);
+                  panel.addView(casa, new android.widget.LinearLayout.LayoutParams(-1, 0, 1f));
                   panel.addView(texto(sp.getString("nombre", "Tu rachita"), 20, 0xFFFFFFFF, true));
                   String usuarios = sp.getString("usuarios", "");
                   if (!usuarios.isEmpty()) panel.addView(texto(usuarios, 13, 0xFFFFB8D4, false));
@@ -647,20 +648,60 @@ jobs:
                   panel.addView(barra, lb);
                   panel.addView(texto("🔥 " + racha + "/" + meta + " días " + premio, 12, 0xFFFFFFFF, true));
 
-                  WindowManager.LayoutParams lp = new WindowManager.LayoutParams(dp(240), -2,
+                  TextView salir = texto("\u2715 Cerrar", 14, 0xFFFFB8D4, true);
+                  salir.setPadding(0, dp(10), 0, dp(4));
+                  salir.setOnClickListener(v -> cerrarPanel());
+                  panel.addView(salir, new android.widget.LinearLayout.LayoutParams(-1, -2));
+
+                  android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+                  WindowManager.LayoutParams lp = new WindowManager.LayoutParams(dm.widthPixels - dp(16), (int) (dm.heightPixels * 0.76f),
                       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                           | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH, PixelFormat.TRANSLUCENT);
-                  lp.gravity = Gravity.CENTER;
-                  panel.setOnTouchListener((v, ev) -> {   // tocar la tarjeta o fuera de ella la cierra
-                      if (ev.getAction() == MotionEvent.ACTION_UP || ev.getAction() == MotionEvent.ACTION_OUTSIDE) cerrarPanel();
+                  lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                  panel.setOnTouchListener((v, ev) -> {   // tocar fuera la cierra
+                      if (ev.getAction() == MotionEvent.ACTION_OUTSIDE) cerrarPanel();
                       return true;
                   });
                   wm.addView(panel, lp);
                   panel.setAlpha(0f);
-                  panel.setScaleX(0.85f);
-                  panel.setScaleY(0.85f);
-                  panel.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(160).withEndAction(() -> saltar(foto)).start();
+                  panel.animate().alpha(1f).setDuration(140).start();
+              }
+
+              // Trucos de la burbuja: fuego y vueltas, turnados. La capa no recibe toques.
+              Vuelo fx;
+              long gracia = 0;
+              int turno = 0;
+
+              void truco() {
+                  SharedPreferences sp = sp();
+                  Bitmap b = dibujar(sp.getString("dibujo", ""), dp(52), dp(50));
+                  if (b == null || "muerta".equals(sp.getString("estado", "")) || sp.getInt("dias", 0) < 3) return;
+                  cerrarFx();
+                  android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+                  int x = Math.max(0, Math.min(p.x, dm.widthPixels - dp(72)));
+                  int y = Math.max(0, Math.min(p.y, dm.heightPixels - dp(82)));
+                  boolean volar = turno++ % 2 == 0;
+                  fx = new Vuelo(this, b, volar, x + dp(36) > dm.widthPixels / 2 ? -1 : 1);
+                  WindowManager.LayoutParams lp = new WindowManager.LayoutParams(dp(200), dp(200),
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                          | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT);
+                  lp.gravity = Gravity.TOP | Gravity.LEFT;
+                  lp.x = x + dp(36) - dp(100);
+                  lp.y = y + dp(41) - dp(100);
+                  lp.alpha = 0.8f;   // con mas, Android bloquea los toques hacia WhatsApp
+                  wm.addView(fx, lp);
+                  if (volar) mascota.setVisibility(View.INVISIBLE);
+                  final Vuelo este = fx;
+                  h.postDelayed(() -> { if (fx == este) cerrarFx(); }, volar ? 3000 : 1600);
+              }
+
+              void cerrarFx() {
+                  if (fx == null) return;
+                  wm.removeView(fx);
+                  fx = null;
+                  mascota.setVisibility(View.VISIBLE);
               }
 
               void cerrarPanel() {
@@ -677,6 +718,7 @@ jobs:
                   } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
                       int dx = (int) (e.getRawX() - x0), dy = (int) (e.getRawY() - y0);
                       if (Math.abs(dx) > 12 || Math.abs(dy) > 12) movio = true;
+                        if (movio) cerrarFx();
                       p.x = px + dx; p.y = py + dy;
                       wm.updateViewLayout(caja, p);
                   } else if (e.getAction() == MotionEvent.ACTION_UP && !movio) {
@@ -699,6 +741,7 @@ jobs:
                           visible = false;
                           caja.setVisibility(View.GONE);
                           mascota.animate().cancel();
+                            cerrarFx();
                           cerrarPanel();
                       }
                   }
@@ -725,12 +768,14 @@ jobs:
                       if (mostrar != visible) {
                           visible = mostrar;
                           caja.setVisibility(mostrar ? View.VISIBLE : View.GONE);
-                          if (!mostrar) cerrarPanel();
+                          if (!mostrar) { cerrarPanel(); cerrarFx(); }
+                        gracia = ahora + 3000;
                           salto = ahora + 500;
                       }
                       if (mostrar && ahora >= salto) { salto = ahora + 8000; saltar(mascota); }
-                      // 0.3 s dentro de WhatsApp (para quitarse rapido al salir), 0.6 s fuera
-                      if (encendida) h.postDelayed(this, wa ? 300 : 600);
+                    if (mostrar && panel == null && ahora >= gracia) { gracia = ahora + 12000; truco(); }
+                      // al salir se confirma a los 0.1 s; escondida revisa cada 0.5 s
+                      if (encendida) h.postDelayed(this, wa ? 200 : visible ? 100 : 500);
                   }
               };
 
@@ -752,9 +797,117 @@ jobs:
               @Override public void onDestroy() {
                   h.removeCallbacks(tick);
                   unregisterReceiver(alPantalla);
+                cerrarFx();
                   cerrarPanel();
                   if (caja != null) wm.removeView(caja);
                   super.onDestroy();
+              }
+          }
+          EOF
+
+          cat > $P/java/com/mambo/app/Hogar.java <<'EOF'
+          package com.mambo.app;
+          import android.content.Context;
+          import android.graphics.*;
+          import android.os.SystemClock;
+          import android.view.View;
+
+          // El cuarto del dragoncito: camina, vuela en circulos y echa fuego
+          public class Hogar extends View {
+              final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+              final Bitmap b; final boolean vivo, fuego;
+              final long inicio = SystemClock.uptimeMillis();
+              long pedido = -9999;
+              public Hogar(Context c, Bitmap b, boolean vivo, boolean fuego) {
+                  super(c); this.b = b; this.vivo = vivo; this.fuego = fuego;
+                  setOnClickListener(v -> pedido = SystemClock.uptimeMillis());
+              }
+              void caja(Canvas c, int color, float l, float t, float r, float bb, float radio) {
+                  p.setColor(color); c.drawRoundRect(l, t, r, bb, radio, radio, p);
+              }
+              static void llamas(Canvas c, Paint p, float x, float y, int dir, float largo, long t) {
+                  for (int i = 0; i < 24; i++) {
+                      float f = (t / 420f + i / 24f) % 1f;
+                      int color = f < 0.3f ? 0xFFFFE66D : f < 0.65f ? 0xFFFF9F1C : 0xFFFF4D36;
+                      p.setColor(color); p.setAlpha((int) (255 * (1 - f * 0.8f)));
+                      c.drawCircle(x + dir * f * largo, y + (float) Math.sin(i * 2.4 + t / 90.0) * f * largo * 0.2f,
+                          largo * (0.035f + f * 0.09f), p);
+                  }
+                  p.setAlpha(255);
+              }
+              @Override protected void onDraw(Canvas c) {
+                  float w = getWidth(), h = getHeight(), piso = h * 0.7f;
+                  long t = SystemClock.uptimeMillis() - inicio;
+                  caja(c, 0xFF4A3B73, 0, 0, w, h, w * 0.05f);                                   // pared
+                  caja(c, 0xFF9A6B4F, 0, piso, w, h, w * 0.05f);                                // piso
+                  caja(c, 0xFFE9E2FF, w * 0.08f, h * 0.08f, w * 0.42f, h * 0.36f, 18);          // ventana
+                  caja(c, 0xFF14214A, w * 0.1f, h * 0.095f, w * 0.4f, h * 0.345f, 12);
+                  p.setColor(0xFFFFF1A8); c.drawCircle(w * 0.31f, h * 0.17f, w * 0.045f, p);
+                  for (int i = 0; i < 6; i++) {
+                      p.setAlpha(120 + (int) (120 * Math.abs(Math.sin(t / 600.0 + i))));
+                      c.drawCircle(w * (0.13f + 0.045f * i), h * (0.13f + 0.06f * (i % 3)), 4, p);
+                  }
+                  caja(c, 0xFFFF8FB8, w * 0.62f, piso - h * 0.09f, w * 0.96f, piso + h * 0.05f, 30);  // cama
+                  caja(c, 0xFFFFFFFF, w * 0.83f, piso - h * 0.11f, w * 0.94f, piso - h * 0.05f, 20);  // almohada
+                  caja(c, 0xFFB5651D, w * 0.07f, piso - h * 0.05f, w * 0.17f, piso + h * 0.04f, 10);  // maceta
+                  p.setColor(0xFF3DDC97);
+                  for (int i = -1; i <= 1; i++) c.drawCircle(w * (0.12f + 0.04f * i), piso - h * (i == 0 ? 0.11f : 0.08f), w * 0.04f, p);
+                  p.setColor(0xFF7FD6FF); c.drawOval(w * 0.2f, h * 0.8f, w * 0.8f, h * 0.94f, p);    // alfombra
+                  if (b == null) return;
+                  long ciclo = t % 9000;
+                  float x = w / 2, y = h * 0.87f;
+                  int dir = 1;
+                  if (vivo) {
+                      x += (float) Math.sin(t / 1800.0) * w * 0.22f;
+                      dir = Math.cos(t / 1800.0) >= 0 ? 1 : -1;
+                      y -= (float) Math.abs(Math.sin(t / 250.0)) * h * 0.02f;
+                      if (ciclo > 5500) {                                                     // vuela dos vueltas
+                          float u = (ciclo - 5500) / 3500f;
+                          double a = u * Math.PI * 4;
+                          float alza = (float) Math.sin(u * Math.PI);
+                          x += (float) Math.sin(a) * w * 0.25f * alza;
+                          y -= h * 0.38f * alza + (float) (1 - Math.cos(a)) * h * 0.08f * alza;
+                          dir = Math.cos(a) >= 0 ? 1 : -1;
+                      }
+                  }
+                  float an = b.getWidth(), al = b.getHeight();
+                  c.drawBitmap(b, x - an / 2, y - al, p);
+                  if (fuego && ((ciclo > 2500 && ciclo < 4200) || SystemClock.uptimeMillis() - pedido < 1500))
+                      llamas(c, p, x + dir * an * 0.08f, y - al * 0.37f, dir, w * 0.34f, t);
+                  if (vivo) postInvalidateOnAnimation();
+              }
+          }
+          EOF
+
+          cat > $P/java/com/mambo/app/Vuelo.java <<'EOF'
+          package com.mambo.app;
+          import android.content.Context;
+          import android.graphics.*;
+          import android.os.SystemClock;
+          import android.view.View;
+
+          public class Vuelo extends View {
+              final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+              final Bitmap b; final boolean volar; final int lado;
+              final long inicio = SystemClock.uptimeMillis();
+              public Vuelo(Context c, Bitmap b, boolean volar, int lado) {
+                  super(c); this.b = b; this.volar = volar; this.lado = lado;
+              }
+              @Override protected void onDraw(Canvas c) {
+                  long t = SystemClock.uptimeMillis() - inicio;
+                  float cx = getWidth() / 2f, cy = getHeight() / 2f, d = getResources().getDisplayMetrics().density;
+                  if (volar) {
+                      float u = Math.min(1f, t / 3000f);
+                      float r = 62 * d * Math.min(1f, Math.min(u, 1 - u) * 6);
+                      double a = u * Math.PI * 4 - Math.PI / 2;
+                      float x = cx + r * (float) Math.cos(a), y = cy + r * (float) Math.sin(a);
+                      c.save();
+                      c.translate(x, y);
+                      c.scale(Math.sin(a) > 0 ? -1 : 1, 1f + 0.08f * (float) Math.sin(t / 60.0));   // aleteo
+                      c.drawBitmap(b, -b.getWidth() / 2f, -b.getHeight() / 2f, p);
+                      c.restore();
+                  } else Hogar.llamas(c, p, cx + lado * 6 * d, cy + 4 * d, lado, 80 * d, t);
+                  postInvalidateOnAnimation();
               }
           }
           EOF
